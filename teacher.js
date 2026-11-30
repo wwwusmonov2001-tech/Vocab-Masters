@@ -2,7 +2,7 @@
 "use strict";
 const db=window.supabase.createClient(window.SUPABASE_URL,window.SUPABASE_PUBLISHABLE_KEY);
 const app=document.getElementById("app"),userbar=document.getElementById("userbar");
-let user=null,profile=null,sets=[],students=[],reviews=[],assignments=[],groups=[],members=[];
+let user=null,profile=null,sets=[],students=[],reviews=[],assignments=[],groups=[],members=[],decks=[],deckGroups=[];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=s=>document.querySelector(s);
 function login(){
@@ -27,14 +27,16 @@ async function loadData(){
  const results=await Promise.all([
   db.from("vocabulary_sets").select("*").order("created_at",{ascending:false}),
   db.from("profiles").select("id,email,username,name,created_at").eq("role","student").order("created_at",{ascending:false}),
-  db.from("review_events").select("student_id,is_correct,item_id,reviewed_at"),
+  db.from("review_events").select("student_id,is_correct,item_id,reviewed_at,rating,interval_days"),
   db.from("vocabulary_assignments").select("student_id,set_id,due_at"),
   db.from("student_groups").select("*").order("name"),
   db.from("group_members").select("group_id,student_id"),
-  db.from("student_card_progress").select("student_id,item_id,due_at,repetitions")
+  db.from("student_card_progress").select("student_id,item_id,due_at,repetitions"),
+  db.from("decks").select("*").order("title"),
+  db.from("deck_groups").select("deck_id,group_id")
  ]);
  for(const r of results)if(r.error)throw r.error;
- [sets,students,reviews,assignments,groups,members,window.cardProgress]=results.map(r=>r.data||[]);
+ [sets,students,reviews,assignments,groups,members,window.cardProgress,decks,deckGroups]=results.map(r=>r.data||[]);
 }
 function tableSets(list){
  if(!list.length)return '<p class="empty">No vocabulary sets yet. Create your first set above.</p>';
