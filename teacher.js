@@ -11,10 +11,14 @@ function login(){
  $("#login").onsubmit=async e=>{e.preventDefault();$("#submit").disabled=true;try{const {error}=await db.auth.signInWithPassword({email:$("#email").value.trim(),password:$("#password").value});if(error)throw error;await boot()}catch(err){$("#error").textContent=err.message}finally{$("#submit").disabled=false}};
 }
 async function boot(){
- const {data:{user:u},error:ue}=await db.auth.getUser();if(ue)throw ue;user=u;
+ const {data:{session},error:sessionError}=await db.auth.getSession();
+ if(sessionError)throw sessionError;
+ user=session?.user||null;
  if(!user){login();return}
- const {data:p,error}=await db.from("profiles").select("id,email,username,name,role").eq("id",user.id).single();if(error)throw error;profile=p;
- if(profile.role!=="teacher"){await db.auth.signOut();login();$("#error").textContent="This account does not have teacher access.";return}
+ const {data:p,error}=await db.from("profiles").select("id,email,username,name,role").eq("id",user.id).single();
+ if(error)throw error;
+ profile=p;
+ if(profile.role!=="teacher"){await db.auth.signOut();login();const msg=$("#error");if(msg)msg.textContent="This account does not have teacher access.";return}
  userbar.innerHTML='<span>'+esc(profile.name||profile.email)+'</span><button class="secondary" id="signout">Sign out</button>';
  $("#signout").onclick=async()=>{await db.auth.signOut();login()};
  await loadData();render("overview");
