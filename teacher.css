@@ -2,3 +2,6 @@
 .group-card{border:1px solid #e5eaf2;border-radius:13px;padding:18px;margin:14px 0}.group-card h3{margin:0;font-size:17px}.group-card .muted{margin:5px 0}.group-card select[multiple]{min-height:130px}.unit-line input{flex:1;min-width:0;border:1px solid #d9e0eb;border-radius:10px;padding:12px;font:inherit}.nav{flex-wrap:wrap}@media(max-width:600px){.panel{padding:17px}.unit-line{flex-wrap:wrap}.unit-line select{max-width:none;flex:1}.group-card .panel-head{align-items:flex-start}}
 
 .deck-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.deck-list .pill{background:#eaf0ff;color:#3157c8}.deck-list:empty{display:none}.group-card select[multiple]{min-height:140px}
+
+.test-answer-form{display:flex;gap:10px;max-width:620px;margin:18px auto}.test-answer-form input{flex:1;min-width:0;padding:14px 16px;border:1px solid #d9e0eb;border-radius:10px;font:inherit;background:#fff;color:#172033}.test-answer-form button{white-space:nowrap}.test-answer-form button:disabled{opacity:.5}
+@media(max-width:560px){.test-answer-form{flex-direction:column}.test-answer-form button{width:100%}}
