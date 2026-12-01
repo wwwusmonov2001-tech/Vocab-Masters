@@ -5,3 +5,5 @@
 
 .test-answer-form{display:flex;gap:10px;max-width:620px;margin:18px auto}.test-answer-form input{flex:1;min-width:0;padding:14px 16px;border:1px solid #d9e0eb;border-radius:10px;font:inherit;background:#fff;color:#172033}.test-answer-form button{white-space:nowrap}.test-answer-form button:disabled{opacity:.5}
 @media(max-width:560px){.test-answer-form{flex-direction:column}.test-answer-form button{width:100%}}
+
+.nav .navlink{margin-left:auto;align-self:center;padding:9px 14px;border:1px solid #dce3ee;border-radius:10px;color:#2549b2;font-weight:750;text-decoration:none;background:#fff}.nav .navlink:hover{background:#eaf0ff}

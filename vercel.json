@@ -1,0 +1,5 @@
+{
+  "redirects": [
+    { "source": "/worksheet-studio.html", "destination": "/worksheets/", "permanent": true }
+  ]
+}

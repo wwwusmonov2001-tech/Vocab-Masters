@@ -23,6 +23,8 @@ async function boot(){
  $("#signout").onclick=async()=>{await db.auth.signOut();login()};
  await loadData();render("overview");
 }
+let itemCounts={};
+async function countItems(){const counts={};for(let from=0;;from+=1000){const {data,error}=await db.from("vocabulary_items").select("set_id").order("id").range(from,from+999);if(error)throw error;for(const r of data)counts[r.set_id]=(counts[r.set_id]||0)+1;if(data.length<1000)break}return counts}
 async function loadData(){
  const results=await Promise.all([
   db.from("vocabulary_sets").select("*").order("created_at",{ascending:false}),
@@ -37,10 +39,11 @@ async function loadData(){
  ]);
  for(const r of results)if(r.error)throw r.error;
  [sets,students,reviews,assignments,groups,members,window.cardProgress,decks,deckGroups]=results.map(r=>r.data||[]);
+ itemCounts=await countItems();
 }
 function tableSets(list){
  if(!list.length)return '<p class="empty">No vocabulary sets yet. Create your first set above.</p>';
- return '<div class="table-wrap"><table><thead><tr><th>Vocabulary set</th><th>Level</th><th>Words</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+list.map(s=>'<tr><td><b>'+esc(s.title)+'</b><small>'+esc(s.description)+'</small></td><td>'+esc(s.level)+'</td><td>—</td><td><span class="pill '+(s.is_published?"green":"")+'">'+(s.is_published?"Published":"Draft")+'</span></td><td><button class="small" data-toggle="'+s.id+'" data-state="'+s.is_published+'">'+(s.is_published?"Unpublish":"Publish")+'</button> <button class="small danger" data-delete="'+s.id+'">Delete</button></td></tr>').join("")+'</tbody></table></div>';
+ return '<div class="table-wrap"><table><thead><tr><th>Vocabulary set</th><th>Level</th><th>Words</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+list.map(s=>'<tr><td><b>'+esc(s.title)+'</b><small>'+esc(s.description)+'</small></td><td>'+esc(s.level)+'</td><td>'+(itemCounts[s.id]||0)+'</td><td><span class="pill '+(s.is_published?"green":"")+'">'+(s.is_published?"Published":"Draft")+'</span></td><td><button class="small" data-toggle="'+s.id+'" data-state="'+s.is_published+'">'+(s.is_published?"Unpublish":"Publish")+'</button> <button class="small danger" data-delete="'+s.id+'">Delete</button></td></tr>').join("")+'</tbody></table></div>';
 }
 function studentTable(){
  if(!students.length)return '<p class="empty">No student accounts yet.</p>';
@@ -65,7 +68,7 @@ function render(page){
  if(page==="vocabulary")body='<section class="panel"><h2>Create vocabulary set</h2><p class="muted">Paste one English word and Uzbek definition per line.</p><form id="setform" class="form-grid"><label class="field">Unit title<input id="title" required placeholder="e.g. Unit 42 — Education"></label><label class="field">Level<select id="level"><option>General</option><option>A1</option><option>A2</option><option>B1</option><option>B2</option><option>C1</option><option>C2</option><option>IELTS</option></select></label><label class="field span2">Description<input id="description" placeholder="Optional notes"></label><label class="field span2">Vocabulary<textarea id="words" rows="9" required placeholder="abandon - tark etmoq\\nsubstantial - katta; sezilarli\\ncome across - tasodifan uchratmoq"></textarea></label><label class="field"><span><input id="publish" type="checkbox" checked> Publish immediately</span></label><div class="field"><button class="primary">Save vocabulary set</button><p class="error" id="seterror"></p></div></form></section><section class="panel"><h2>Manage vocabulary sets</h2>'+tableSets(sets)+'</section>';
  if(page==="students")body='<section class="panel"><div class="panel-head"><h2>Students</h2><span class="pill">'+students.length+' students</span></div>'+studentTable()+'</section>';
  if(page==="groups")body=groupsPage();
- app.innerHTML='<div class="wrap"><div class="hero"><div><div class="eyebrow">TEACHER WORKSPACE</div><h1>Welcome, '+esc(profile.name||"Teacher")+'</h1><p class="muted">Create vocabulary, organise classes and assign homework.</p></div></div><nav class="nav"><button data-page="overview" class="'+(page==="overview"?"active":"")+'">Overview</button><button data-page="vocabulary" class="'+(page==="vocabulary"?"active":"")+'">Vocabulary</button><button data-page="students" class="'+(page==="students"?"active":"")+'">Students</button><button data-page="groups" class="'+(page==="groups"?"active":"")+'">Groups & homework</button></nav><div id="notice"></div>'+body+'</div>';
+ app.innerHTML='<div class="wrap"><div class="hero"><div><div class="eyebrow">TEACHER WORKSPACE</div><h1>Welcome, '+esc(profile.name||"Teacher")+'</h1><p class="muted">Create vocabulary, organise classes and assign homework.</p></div></div><nav class="nav"><button data-page="overview" class="'+(page==="overview"?"active":"")+'">Overview</button><button data-page="vocabulary" class="'+(page==="vocabulary"?"active":"")+'">Vocabulary</button><button data-page="students" class="'+(page==="students"?"active":"")+'">Students</button><button data-page="groups" class="'+(page==="groups"?"active":"")+'">Groups & homework</button><a class="navlink" href="../worksheets/">Worksheet Studio ↗</a></nav><div id="notice"></div>'+body+'</div>';
  document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>render(b.dataset.page));
  if(page==="vocabulary"){$("#setform").onsubmit=createSet;attachDeckControls();}
  if(page==="groups"){
