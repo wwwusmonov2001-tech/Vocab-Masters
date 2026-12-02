@@ -243,6 +243,7 @@ async function practice(id) {
     const cards = new Map(dueItems.map(item => [item.id, makeCard(item)]));
     const queue = dueItems.slice();
     const testCards = [];
+    const testCardIds = new Set();
     let activeItem = null;
     let cardStarted = Date.now();
     let reviewedCount = 0;
@@ -406,7 +407,7 @@ async function practice(id) {
           fsrs_model_version: "FSRS-6", fsrs_desired_retention: runtime.desiredRetention
         });
         cards.set(item.id, nextCard);
-        testCards.push(item);
+        if (!testCardIds.has(item.id)) { testCardIds.add(item.id); testCards.push(item); }
         reviewedCount++;
         if (nextCard.scheduleStatus === "learning" || nextCard.scheduleStatus === "relearning") queue.push(item);
         draw();
