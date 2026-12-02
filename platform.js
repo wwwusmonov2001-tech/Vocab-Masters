@@ -267,6 +267,7 @@ async function practice(id) {
         const x = unique[q];
         const expected = String(x.word || "").replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, " ").replace(/\b(sth|sb|smb|someone|something|somebody)\b/gi, " ").replace(/\s+/g, " ").trim();
         app.innerHTML = '<div class="practice-head"><span class="pill">REVISION TEST</span><span class="muted">' + (q + 1) + ' / ' + unique.length + '</span></div><div class="progress"><i style="width:' + Math.round(q / unique.length * 100) + '%"></i></div><section class="study-card"><div class="eyebrow">WRITE THE ENGLISH WORD</div><h2>' + esc(x.definition) + '</h2></section><form id="word-test-form" class="test-answer-form"><input id="word-test-answer" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Type the English word" required><button class="primary">Check answer</button></form><p id="test-feedback" class="muted"></p>';
+        let askedAt = Date.now();
         $("#word-test-answer").focus();
         $("#word-test-form").onsubmit = e => {
           e.preventDefault();
@@ -274,13 +275,14 @@ async function practice(id) {
           if (input.disabled) return;
           const typed = input.value.trim();
           const normalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9\s'-]/g, " ").replace(/\s+/g, " ").trim();
+          const oneEditAway = (a, b) => { if (a === b || Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, edits = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++edits > 1) return false; if (a.length > b.length) i++; else if (a.length < b.length) j++; else { i++; j++; } } return edits + (a.length - i) + (b.length - j) <= 1; };
           const ok = normalize(typed) === normalize(expected);
           if (ok) score++;
           answers.push({ item_id: x.id, answer: typed, expected, correct: ok });
           input.disabled = true;
           $("#word-test-form button").disabled = true;
-          $("#test-feedback").textContent = ok ? "Correct!" : "Correct answer: " + expected;
-          db.from("review_events").insert({ student_id: user.id, item_id: x.id, is_correct: ok, mode: "typing", duration_seconds: 0 })
+          $("#test-feedback").textContent = ok ? "Correct!" : (oneEditAway(normalize(typed), normalize(expected)) ? "Almost! " : "") + "Correct answer: " + expected;
+          db.from("review_events").insert({ student_id: user.id, item_id: x.id, is_correct: ok, mode: "typing", duration_seconds: Math.max(1, Math.round((Date.now() - askedAt) / 1000)) })
             .then(({ error: eventError }) => { if (eventError) console.warn("Could not save typed test event:", eventError.message); });
           const next = document.createElement("button");
           next.className = "primary wide";
