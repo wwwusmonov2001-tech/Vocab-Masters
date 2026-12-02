@@ -141,10 +141,23 @@ async function studentHome(){try{
  const mature=(reviews||[]).filter(x=>Number(x.interval_days||0)>=21);
  const matureRate=mature.length?Math.round(mature.filter(passed).length/mature.length*100):null;
  const due=[...deckRows.values()].reduce((n,d)=>n+d.due+d.learn,0);
- app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Choose a deck to study its vocabulary with spaced repetition.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+(reviews||[]).length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Cards due</span><b>'+due+'</b></div></div>'+retentionPanel(reviews||[])+'<section class="panel"><h2>Your decks</h2><p class="muted">New = never reviewed · Learn = learning steps ready · Due = reviews ready now.</p><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckRows.size?[...deckRows.values()].map(d=>'<tr class="deck-row" data-open="'+d.sets.map(x=>x.id).join(",")+'" tabindex="0" role="button" aria-label="Study deck '+esc(d.title)+'"><td><b>'+esc(d.title)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+' · '+d.total+' cards · Study deck →</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div></section>';
+ const orderedDeckRows=[...deckRows.values()].sort((a,b)=>a.title.localeCompare(b.title));
+ const deckMarkup=orderedDeckRows.map(d=>{
+  const depth=Math.max(0,String(d.title).split("::").length-1),displayTitle=String(d.title).split("::").pop().trim();
+  return '<tr class="deck-row" data-deck-search="'+esc(d.title.toLowerCase())+'" data-depth="'+depth+'" data-open="'+d.sets.map(x=>x.id).join(",")+'" tabindex="0" role="button" aria-label="Study deck '+esc(d.title)+'"><td><b>'+esc(displayTitle)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+' · '+d.total+' cards · Study deck →</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>';
+ }).join("");
+ app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Choose a deck to study its vocabulary with spaced repetition.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+(reviews||[]).length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Cards due</span><b>'+due+'</b></div></div>'+retentionPanel(reviews||[])+'<section class="panel"><div class="deck-picker-heading"><div><h2>Your decks</h2><p class="muted">New = unseen · Learn = learning steps · Due = reviews ready now.</p></div><input id="deck-search" class="deck-search" type="search" placeholder="Search decks…" aria-label="Search decks"></div><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckMarkup||'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div><p id="deck-search-empty" class="muted" hidden>No matching decks.</p></section>';
  document.querySelectorAll("[data-open]").forEach(b=>{
   b.onclick=()=>practice(b.dataset.open);
   b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();practice(b.dataset.open)}};
+ });
+ $("#deck-search")?.addEventListener("input",ev=>{
+  const query=ev.target.value.trim().toLowerCase();let visible=0;
+  document.querySelectorAll("[data-deck-search]").forEach(row=>{
+   const match=!query||row.dataset.deckSearch.includes(query);
+   row.hidden=!match;if(match)visible++;
+  });
+  const empty=$("#deck-search-empty");if(empty)empty.hidden=visible!==0;
  });
  document.querySelectorAll("[data-heat-day]").forEach(b=>{
   const show=()=>{
@@ -248,10 +261,31 @@ async function practice(id) {
     let cardStarted = Date.now();
     let reviewedCount = 0;
     let waitTimer = null;
+    let activeShortcutHandler = null;
     const pendingReviewIds = new Map();
 
     function clearWait() {
       if (waitTimer !== null) { clearInterval(waitTimer); waitTimer = null; }
+    }
+    function queuePriority(item) {
+      const state = cards.get(item.id)?.scheduleStatus;
+      if (state === "learning" || state === "relearning") return 0;
+      if (!pmap.has(item.id)) return 2;
+      return 1;
+    }
+    function sortQueue() {
+      queue.sort((a,b)=>queuePriority(a)-queuePriority(b)||cards.get(a.id).dueAt.getTime()-cards.get(b.id).dueAt.getTime());
+    }
+    function queueCounts(active = null) {
+      const remaining = active ? [active,...queue] : queue.slice();
+      const counts = { fresh:0, learn:0, due:0 };
+      for (const item of remaining) {
+        const state = cards.get(item.id)?.scheduleStatus;
+        if (state === "learning" || state === "relearning") counts.learn++;
+        else if (!pmap.has(item.id)) counts.fresh++;
+        else counts.due++;
+      }
+      return counts;
     }
     function formatInterval(dueAt, from = new Date()) {
       const ms = Math.max(0, new Date(dueAt).getTime() - from.getTime());
@@ -264,6 +298,7 @@ async function practice(id) {
 
     function finishReview() {
       clearWait();
+      if (activeShortcutHandler) { document.removeEventListener("keydown", activeShortcutHandler); activeShortcutHandler = null; }
       const unique = [...new Map(testCards.map(x => [x.id, x])).values()];
       if (!unique.length) { studentHome(); return; }
       let q = 0, score = 0, answers = [], saving = false, saved = false;
@@ -330,10 +365,10 @@ async function practice(id) {
 
     function waitForNext() {
       clearWait();
-      queue.sort((a, b) => cards.get(a.id).dueAt.getTime() - cards.get(b.id).dueAt.getTime());
+      sortQueue();
       const dueAt = cards.get(queue[0].id).dueAt;
       app.innerHTML = '<button class="link" id="exit">← My homework</button><section class="panel center"><div class="eyebrow">LEARNING STEP</div><h1>Next card in <span id="wait-time"></span></h1><p class="muted">Learning cards return when their step is due, just like Anki.</p><button class="primary" id="finish-now">Finish this session now</button></section>';
-      $("#exit").onclick = () => { clearWait(); studentHome(); };
+      $("#exit").onclick = () => { clearWait(); if (activeShortcutHandler) document.removeEventListener("keydown", activeShortcutHandler); studentHome(); };
       $("#finish-now").onclick = () => { clearWait(); queue.length = 0; finishReview(); };
       const tick = () => {
         const remaining = Math.max(0, dueAt.getTime() - Date.now());
@@ -348,12 +383,13 @@ async function practice(id) {
     function draw() {
       clearWait();
       if (!queue.length) { finishReview(); return; }
-      queue.sort((a, b) => cards.get(a.id).dueAt.getTime() - cards.get(b.id).dueAt.getTime());
+      sortQueue();
       const now = new Date();
       const nextIndex = queue.findIndex(item => cards.get(item.id).dueAt.getTime() <= now.getTime());
       if (nextIndex < 0) { waitForNext(); return; }
       activeItem = queue.splice(nextIndex, 1)[0];
       const card = cards.get(activeItem.id);
+      const counts = queueCounts(activeItem);
       const previews = Array.from(scheduler.preview({ card, now }));
       const previewDue = grade => previews.find(x => x.grade === grade)?.card?.dueAt || now;
       const againAt = previewDue(Rating.Again);
@@ -361,9 +397,12 @@ async function practice(id) {
       const goodAt = previewDue(Rating.Good);
       cardStarted = Date.now();
       const total = reviewedCount + queue.length + 1;
-      app.innerHTML = '<button class="link" id="exit">← My homework</button><div class="practice-head"><span class="pill">ANKI · FSRS-6</span><span class="muted">' + (reviewedCount + 1) + ' reviewed · ' + queue.length + ' waiting</span></div><div class="progress"><i style="width:' + Math.min(100, Math.round(reviewedCount / Math.max(1, total) * 100)) + '%"></i></div><section class="study-card"><div class="eyebrow">UZBEK DEFINITION</div><h1>' + esc(activeItem.definition) + '</h1><div id="answer" class="answer" hidden><div class="eyebrow">ENGLISH WORD</div><h2>' + esc(activeItem.word) + '</h2><button class="secondary" id="speak">🔊 Listen</button></div></section><div class="actions"><button class="secondary" id="reveal">Reveal English word</button><div id="ratings" class="rating-actions" hidden><button class="rating-again" data-rating="again"><small>' + formatInterval(againAt, now) + '</small><b>Again</b></button><button class="rating-hard" data-rating="hard"><small>' + formatInterval(hardAt, now) + '</small><b>Hard</b></button><button class="rating-good" data-rating="good"><small>' + formatInterval(goodAt, now) + '</small><b>Good</b></button></div></div><p class="muted rating-hint" id="ratinghint" hidden>Again: forgot · Hard: remembered with difficulty · Good: remembered.</p>';
+      app.innerHTML = '<button class="link" id="exit">← My homework</button><div class="practice-head"><span class="pill">ANKI-STYLE · FSRS-6</span><span class="muted">' + (reviewedCount + 1) + ' reviews · ' + queue.length + ' waiting</span></div><div class="anki-queue-counts"><div class="queue-new"><b>' + counts.fresh + '</b><small>NEW</small></div><div class="queue-learn"><b>' + counts.learn + '</b><small>LEARN</small></div><div class="queue-due"><b>' + counts.due + '</b><small>DUE</small></div></div><div class="progress"><i style="width:' + Math.min(100, Math.round(reviewedCount / Math.max(1, total) * 100)) + '%"></i></div><section class="study-card" id="study-card"><div class="eyebrow">UZBEK DEFINITION</div><h1>' + esc(activeItem.definition) + '</h1><div id="answer" class="answer" hidden><div class="eyebrow">ENGLISH WORD</div><h2>' + esc(activeItem.word) + '</h2><button class="secondary" id="speak">🔊 Listen</button></div></section><div class="actions"><button class="secondary" id="reveal">Show answer <kbd>Space</kbd></button><div id="ratings" class="rating-actions" hidden><button class="rating-again" data-rating="again"><small>' + formatInterval(againAt, now) + '</small><b>Again <kbd>1</kbd></b></button><button class="rating-hard" data-rating="hard"><small>' + formatInterval(hardAt, now) + '</small><b>Hard <kbd>2</kbd></b></button><button class="rating-good" data-rating="good"><small>' + formatInterval(goodAt, now) + '</small><b>Good <kbd>3</kbd></b></button></div></div><p class="muted rating-hint" id="ratinghint" hidden>Again: forgot · Hard: remembered with difficulty · Good: remembered. Swipe left/right/up to rate.</p>';
       $("#exit").onclick = () => { clearWait(); studentHome(); };
-      $("#reveal").onclick = () => {
+      let answerRevealed = false;
+      const revealAnswer = () => {
+        if (answerRevealed) return;
+        answerRevealed = true;
         $("#answer").hidden = false; $("#reveal").hidden = true;
         $("#ratings").hidden = false; $("#ratinghint").hidden = false;
         $("#speak").onclick = () => {
@@ -371,6 +410,28 @@ async function practice(id) {
           utterance.lang = "en-US"; speechSynthesis.speak(utterance);
         };
       };
+      $("#reveal").onclick = revealAnswer;
+      if (activeShortcutHandler) document.removeEventListener("keydown", activeShortcutHandler);
+      const shortcutHandler = ev => {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"")) return;
+        if (ev.code === "Space" && !answerRevealed) { ev.preventDefault(); revealAnswer(); return; }
+        if (!answerRevealed) return;
+        const rating = ev.key === "1" ? "again" : ev.key === "2" ? "hard" : ev.key === "3" ? "good" : null;
+        if (rating) { ev.preventDefault(); record(activeItem,rating,card); }
+      };
+      activeShortcutHandler = shortcutHandler;
+      document.addEventListener("keydown", shortcutHandler);
+      const studyCard = $("#study-card");
+      let touchStart = null;
+      studyCard?.addEventListener("touchstart",ev=>{const t=ev.changedTouches[0];touchStart={x:t.clientX,y:t.clientY};},{passive:true});
+      studyCard?.addEventListener("touchend",ev=>{
+        if(!touchStart||!answerRevealed)return;
+        const t=ev.changedTouches[0],dx=t.clientX-touchStart.x,dy=t.clientY-touchStart.y;
+        touchStart=null;
+        if(Math.max(Math.abs(dx),Math.abs(dy))<65)return;
+        const rating=Math.abs(dx)>Math.abs(dy)?(dx<0?"again":"good"):(dy<0?"hard":null);
+        if(rating)record(activeItem,rating,card);
+      },{passive:true});
       document.querySelectorAll("[data-rating]").forEach(button => {
         button.onclick = () => record(activeItem, button.dataset.rating, card);
       });
@@ -379,6 +440,7 @@ async function practice(id) {
     async function record(item, rating, previousCard) {
       const buttons = document.querySelectorAll("[data-rating]");
       buttons.forEach(button => { button.disabled = true; });
+      if (activeShortcutHandler) { document.removeEventListener("keydown", activeShortcutHandler); activeShortcutHandler = null; }
       try {
         const now = new Date();
         const grade = gradeFor[rating];
