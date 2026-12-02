@@ -1,0 +1,2 @@
+alter table public.fsrs_settings alter column relearning_steps set default array['10m']::text[];
+update public.fsrs_settings set relearning_steps=array['10m']::text[] where id=true and relearning_steps=array['1m']::text[];

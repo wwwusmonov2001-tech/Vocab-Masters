@@ -83,154 +83,407 @@ function retentionPanel(reviews){
 }
 
 /* ---------- Student home ---------- */
+async function fetchAllRows(query){
+ const rows=[];let from=0;
+ while(true){
+  const {data,error}=await query.range(from,from+999);
+  if(error)throw error;
+  rows.push(...(data||[]));
+  if(!data||data.length<1000)break;
+  from+=1000;
+ }
+ return rows;
+}
 async function studentHome(){try{
- const [a,e,s,pr,dk]=await Promise.all([
-  db.from("vocabulary_assignments").select("set_id,due_at").eq("student_id",user.id),
-  db.from("review_events").select("item_id,is_correct,reviewed_at,rating,interval_days,duration_seconds").eq("student_id",user.id),
-  db.from("vocabulary_sets").select("id,title,description,level,deck_id").eq("is_published",true),
-  db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions").eq("student_id",user.id),
-  db.from("decks").select("id,title")
+ const [assignments,members,reviews,progress,publishedSets]=await Promise.all([
+  fetchAllRows(db.from("vocabulary_assignments").select("set_id,due_at").eq("student_id",user.id)),
+  fetchAllRows(db.from("group_members").select("group_id").eq("student_id",user.id)),
+  fetchAllRows(db.from("review_events").select("item_id,is_correct,reviewed_at,rating,interval_days,duration_seconds").eq("student_id",user.id).order("reviewed_at",{ascending:false})),
+  fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,repetitions,fsrs_card,fsrs_model_version").eq("student_id",user.id)),
+  fetchAllRows(db.from("vocabulary_sets").select("id,title,description,level,deck_id").eq("is_published",true))
  ]);
- for(const q of [a,e,s,pr,dk])if(q.error)throw q.error;
- const assigned=a.data||[],ids=[...new Set(assigned.map(x=>x.set_id))],allSets=(s.data||[]).filter(x=>ids.includes(x.id)),reviews=e.data||[],progress=pr.data||[];
- const {data:items,error:itemsError}=ids.length?await db.from("vocabulary_items").select("id,set_id").in("set_id",ids):{data:[],error:null};
- if(itemsError)throw itemsError;
- const pmap=new Map(progress.map(x=>[x.item_id,x])),now=Date.now(),deckRows=new Map();
+ const groupIds=[...new Set((members||[]).map(x=>x.group_id))];
+ const groupAssignments=groupIds.length?await fetchAllRows(db.from("deck_groups").select("deck_id,due_at").in("group_id",groupIds)):[];
+ const individualIds=[...new Set((assignments||[]).map(x=>x.set_id))];
+ const groupDeckIds=[...new Set(groupAssignments.map(x=>x.deck_id))];
+ const allSets=(publishedSets||[]).filter(x=>individualIds.includes(x.id)||groupDeckIds.includes(x.deck_id));
+ if(!allSets.length){
+  app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Your teacher has not assigned a deck yet.</p></div></div><section class="panel"><h2>Your decks</h2><p class="muted">When your teacher assigns vocabulary individually or to one of your groups, it will appear here.</p></section>';
+  return;
+ }
+ const deckIds=[...new Set(allSets.map(x=>x.deck_id).filter(Boolean))];
+ const decks=deckIds.length?await fetchAllRows(db.from("decks").select("id,title").in("id",deckIds)):[];
+ const setIds=allSets.map(x=>x.id);
+ const items=await fetchAllRows(db.from("vocabulary_items").select("id,set_id").in("set_id",setIds));
+ const progressMap=new Map((progress||[]).map(x=>[x.item_id,x]));
+ const now=Date.now(),deckRows=new Map();
  for(const set of allSets){
-  const key=set.deck_id||"standalone",title=(dk.data||[]).find(d=>d.id===set.deck_id)?.title||"Standalone";
-  if(!deckRows.has(key))deckRows.set(key,{id:key,title,sets:[],fresh:0,learn:0,due:0});
+  const key=set.deck_id||"standalone";
+  const title=(decks||[]).find(d=>d.id===set.deck_id)?.title||"Standalone";
+  if(!deckRows.has(key))deckRows.set(key,{id:key,title,sets:[],fresh:0,learn:0,due:0,total:0});
   deckRows.get(key).sets.push(set);
  }
  for(const item of items||[]){
-  const set=allSets.find(x=>x.id===item.set_id);if(!set)continue;
-  const row=deckRows.get(set.deck_id||"standalone"),p=pmap.get(item.id);
-  if(!p)row.fresh++;else if(Number(p.interval_days||0)<1)row.learn++;else if(new Date(p.due_at).getTime()<=now)row.due++;
+  const set=allSets.find(x=>x.id===item.set_id);
+  if(!set)continue;
+  const row=deckRows.get(set.deck_id||"standalone");
+  row.total++;
+  const p=progressMap.get(item.id);
+  if(!p){row.fresh++;continue}
+  if(new Date(p.due_at).getTime()>now)continue;
+  const state=p.fsrs_card?.scheduleStatus;
+  if(state==="learning"||state==="relearning"||(!state&&Number(p.interval_days||0)<1))row.learn++;
+  else row.due++;
  }
  const passed=x=>x.rating?x.rating!=="again":x.is_correct;
- const recent=reviews.filter(x=>new Date(x.reviewed_at).getTime()>=now-30*86400000),acc=recent.length?Math.round(recent.filter(passed).length/recent.length*100):0;
- const mature=reviews.filter(x=>Number(x.interval_days||0)>=21),matureRate=mature.length?Math.round(mature.filter(passed).length/mature.length*100):null;
- const due=progress.filter(x=>new Date(x.due_at).getTime()<=now).length,available=allSets.map(x=>({...x,assignment:assigned.find(a=>a.set_id===x.id)}));
- app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Daily flashcards with spaced repetition. Review cards when they are due.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+reviews.length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Due cards</span><b>'+due+'</b></div></div>'+retentionPanel(reviews)+'<section class="panel"><h2>Your decks</h2><p class="muted">New = never reviewed · Learn = in learning steps · Due = ready for review.</p><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckRows.size?[...deckRows.values()].map(d=>'<tr><td><b>'+esc(d.title)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+'</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div></section><section class="panel"><h2>Your vocabulary</h2><p class="muted">Choose a unit to study its flashcards.</p><div class="unit-grid">'+(available.length?available.map(x=>'<article class="unit-card"><span class="pill">'+esc((dk.data||[]).find(d=>d.id===x.deck_id)?.title||"Standalone")+'</span><span class="pill">'+esc(x.level)+'</span><h3>'+esc(x.title)+'</h3><p class="muted">'+esc(x.description)+'</p>'+(x.assignment?.due_at?'<p class="due-label">Due: '+new Date(x.assignment.due_at).toLocaleString()+'</p>':'')+'<button class="primary wide" data-open="'+x.id+'">Study flashcards</button></article>').join(""):'<p class="empty">Your teacher has not assigned any vocabulary homework yet.</p>')+'</div></section>';
- document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>practice(b.dataset.open));
+ const recent=(reviews||[]).filter(x=>new Date(x.reviewed_at).getTime()>=now-30*86400000);
+ const acc=recent.length?Math.round(recent.filter(passed).length/recent.length*100):0;
+ const mature=(reviews||[]).filter(x=>Number(x.interval_days||0)>=21);
+ const matureRate=mature.length?Math.round(mature.filter(passed).length/mature.length*100):null;
+ const due=[...deckRows.values()].reduce((n,d)=>n+d.due+d.learn,0);
+ const orderedDeckRows=[...deckRows.values()].sort((a,b)=>a.title.localeCompare(b.title));
+ const deckMarkup=orderedDeckRows.map(d=>{
+  const depth=Math.max(0,String(d.title).split("::").length-1),displayTitle=String(d.title).split("::").pop().trim();
+  return '<tr class="deck-row" data-deck-search="'+esc(d.title.toLowerCase())+'" data-depth="'+depth+'" data-open="'+d.sets.map(x=>x.id).join(",")+'" tabindex="0" role="button" aria-label="Study deck '+esc(d.title)+'"><td><b>'+esc(displayTitle)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+' · '+d.total+' cards · Study deck →</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>';
+ }).join("");
+ app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Choose a deck to study its vocabulary with spaced repetition.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+(reviews||[]).length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Cards due</span><b>'+due+'</b></div></div>'+retentionPanel(reviews||[])+'<section class="panel"><div class="deck-picker-heading"><div><h2>Your decks</h2><p class="muted">New = unseen · Learn = learning steps · Due = reviews ready now.</p></div><input id="deck-search" class="deck-search" type="search" placeholder="Search decks…" aria-label="Search decks"></div><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckMarkup||'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div><p id="deck-search-empty" class="muted" hidden>No matching decks.</p></section>';
+ document.querySelectorAll("[data-open]").forEach(b=>{
+  b.onclick=()=>practice(b.dataset.open);
+  b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();practice(b.dataset.open)}};
+ });
+ $("#deck-search")?.addEventListener("input",ev=>{
+  const query=ev.target.value.trim().toLowerCase();let visible=0;
+  document.querySelectorAll("[data-deck-search]").forEach(row=>{
+   const match=!query||row.dataset.deckSearch.includes(query);
+   row.hidden=!match;if(match)visible++;
+  });
+  const empty=$("#deck-search-empty");if(empty)empty.hidden=visible!==0;
+ });
  document.querySelectorAll("[data-heat-day]").forEach(b=>{
   const show=()=>{
-   const day=b.dataset.heatDay,rows=reviews.filter(r=>dateKey(r.reviewed_at)===day),secs=rows.reduce((n,r)=>n+Number(r.duration_seconds||0),0),detail=$("#heat-detail");
+   const day=b.dataset.heatDay,rows=(reviews||[]).filter(r=>dateKey(r.reviewed_at)===day);
+   const secs=rows.reduce((n,r)=>n+Number(r.duration_seconds||0),0),detail=$("#heat-detail");
    if(detail)detail.textContent=day+" · "+rows.length+" reviews · "+Math.floor(secs/60)+"m "+(secs%60)+"s studied"+(rows.length&&!secs?" (Time tracking starts with new reviews.)":"");
   };
   b.onclick=show;
   b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();show()}};
  });
 }catch(err){app.innerHTML="<h2>Learning space error</h2><p>"+esc(err.message)+"</p>"}}
-
-/* ---------- Answer checking helpers ---------- */
-function cleanExpected(s){return String(s||"").replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g," ").replace(/\b(sth|sb|smb|someone|something|somebody)\b/gi," ").replace(/\s+/g," ").trim()}
-function normalizeAnswer(s){return cleanExpected(s).toLowerCase().replace(/[^a-z0-9\s'-]/g," ").replace(/\s+/g," ").trim()}
-/* True when two strings differ by exactly one edit (used only to say "Almost!"; it is never marked correct). */
-function oneEditAway(a,b){
- if(a===b||Math.abs(a.length-b.length)>1)return false;
- let i=0,j=0,edits=0;
- while(i<a.length&&j<b.length){
-  if(a[i]===b[j]){i++;j++;continue}
-  if(++edits>1)return false;
-  if(a.length>b.length)i++;else if(a.length<b.length)j++;else{i++;j++}
- }
- return edits+(a.length-i)+(b.length-j)<=1;
-}
-
 /* ---------- Flashcard practice ---------- */
-async function practice(id){try{
- const [{data:items,error},{data:progress,error:pe}]=await Promise.all([
-  db.from("vocabulary_items").select("id,word,definition").eq("set_id",id).order("position"),
-  db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions").eq("student_id",user.id)
- ]);
- if(error)throw error;if(pe)throw pe;
- if(!items.length){alert("This unit has no words yet.");return}
- const pmap=new Map((progress||[]).map(p=>[p.item_id,p]));
- const queue=items.filter(x=>!pmap.has(x.id)||new Date(pmap.get(x.id).due_at).getTime()<=Date.now());
- let i=0,cardStarted=Date.now();const testCards=[];
- if(!queue.length){app.innerHTML='<section class="panel center"><h1>No cards due right now</h1><button class="primary" id="return">Back to homework</button></section>';$("#return").onclick=studentHome;return}
+async function practice(id) {
+  try {
+    const runtime = window.VocabFSRS;
+    if (!runtime?.scheduler || !runtime?.Rating) throw new Error("FSRS has not finished loading.");
+    const scheduler = runtime.scheduler;
+    const Rating = runtime.Rating;
+    const setIdsForSession = String(id).split(",").filter(Boolean);
+    const items = await fetchAllRows(db.from("vocabulary_items").select("id,word,definition,set_id").in("set_id", setIdsForSession).order("position"));
+    const progress = await fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions,fsrs_card,fsrs_model_version,first_reviewed_at").eq("student_id", user.id));
+    const { data: testSetRows, error: testSetError } = await db.from("vocabulary_sets").select("id,deck_id").in("id", setIdsForSession);
+    if (testSetError) throw testSetError;
+    const testDeckIds = [...new Set((testSetRows || []).map(x => x.deck_id).filter(Boolean))];
+    const testDeckId = testDeckIds.length === 1 ? testDeckIds[0] : null;
+    const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+    const [reviewCountResult,newCountResult,limitsResult] = await Promise.all([
+      db.from("review_events").select("id",{count:"exact",head:true}).eq("student_id",user.id).eq("mode","flashcard").gte("reviewed_at",todayStart.toISOString()),
+      db.from("student_card_progress").select("item_id",{count:"exact",head:true}).eq("student_id",user.id).gte("first_reviewed_at",todayStart.toISOString()),
+      db.from("fsrs_settings").select("new_cards_per_day,max_reviews_per_day").eq("id",true).single()
+    ]);
+    if(reviewCountResult.error)throw reviewCountResult.error;
+    if(newCountResult.error)throw newCountResult.error;
+    if(limitsResult.error)throw limitsResult.error;
+    const reviewsToday=reviewCountResult.count||0,newCardsToday=newCountResult.count||0;
+    const reviewLimitReached=reviewsToday>=Number(limitsResult.data.max_reviews_per_day||200);
+    const newLimitReached=newCardsToday>=Number(limitsResult.data.new_cards_per_day??20);
+    if (!items?.length) { alert("This unit has no words yet."); return; }
 
- function fmt(days){const m=Math.max(1,Math.round(days*1440));return m<60?m+"m":m<1440?Math.round(m/60)+"h":days<30?days.toFixed(1)+"d":Math.round(days/30)+"mo"}
- function intervals(p){
-  const fresh=!p||Number(p.interval_days||0)<1,iv=Number(p?.interval_days||0),ef=Number(p?.ease_factor||2.5),rep=Number(p?.repetitions||0);
-  return {again:1/1440,hard:fresh?6/1440:Math.max(1,iv*1.2),good:fresh?(rep?1:10/1440):Math.max(1,iv*ef),easy:fresh?4:Math.max(4,iv*ef*1.3)};
- }
+    const pmap = new Map((progress || []).map(p => [p.item_id, p]));
+    const dueItems = items.filter(x => {
+      if(reviewLimitReached)return false;
+      const p = pmap.get(x.id);
+      if(!p)return !newLimitReached;
+      return window.VocabLearningCore?.isCardDue(p,Date.now()) ?? new Date(p.due_at).getTime() <= Date.now();
+    });
+    if (!dueItems.length) {
+      const reason = reviewLimitReached ? "You have reached today's review limit." : newLimitReached ? "You have reached today's new-card limit; existing reviews will remain available." : "Learning steps will return when they are due.";
+      app.innerHTML = '<section class="panel center"><h1>No cards to study right now</h1><p class="muted">'+esc(reason)+'</p><button class="primary" id="return">Back to homework</button></section>';
+      $("#return").onclick = studentHome;
+      return;
+    }
 
- /* Final typed revision test */
- function finishReview(){
-  const unique=[...new Map(testCards.map(x=>[x.id,x])).values()];
-  if(!unique.length){studentHome();return}
-  let q=0,score=0,asked=Date.now();
-  function question(){
-   if(q>=unique.length){
-    app.innerHTML='<section class="panel center"><div class="eyebrow">REVISION TEST COMPLETE</div><h1>'+score+' / '+unique.length+'</h1><p>You answered '+Math.round(score/unique.length*100)+'% correctly.</p><button class="primary" id="return">Finish and return to homework</button></section>';
-    $("#return").onclick=studentHome;return;
-   }
-   const x=unique[q],expected=cleanExpected(x.word);
-   app.innerHTML='<div class="practice-head"><span class="pill">REVISION TEST</span><span class="muted">'+(q+1)+' / '+unique.length+'</span></div><div class="progress"><i style="width:'+Math.round(q/unique.length*100)+'%"></i></div><section class="study-card"><div class="eyebrow">WRITE THE ENGLISH WORD</div><h2>'+esc(x.definition)+'</h2></section><form id="word-test-form" class="test-answer-form"><input id="word-test-answer" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Type the English word" required><button class="primary">Check answer</button></form><p id="test-feedback" class="muted"></p>';
-   asked=Date.now();
-   $("#word-test-answer").focus();
-   $("#word-test-form").onsubmit=e=>{
-    e.preventDefault();
-    const input=$("#word-test-answer");
-    if(input.disabled)return;
-    const typed=normalizeAnswer(input.value),want=normalizeAnswer(expected),ok=typed===want;
-    if(ok)score++;
-    input.disabled=true;
-    $("#word-test-form button").disabled=true;
-    const fb=$("#test-feedback");
-    fb.textContent=ok?"Correct!":(oneEditAway(typed,want)?"Almost! ":"")+"Correct answer: "+expected;
-    if(ok)fb.className="test-feedback-ok";
-    /* Save the typed result so the teacher can see it. Failure never blocks the test. */
-    db.from("review_events").insert({student_id:user.id,item_id:x.id,is_correct:ok,mode:"typing",duration_seconds:Math.max(1,Math.round((Date.now()-asked)/1000))})
-     .then(({error:err})=>{if(err)console.warn("Could not save test result:",err.message)});
-    const next=document.createElement("button");
-    next.className="primary wide";
-    next.textContent=q===unique.length-1?"See test result":"Next question";
-    next.onclick=()=>{q++;question()};
-    fb.after(next);
-    next.focus();
-   };
+    const gradeFor = { again: Rating.Again, hard: Rating.Hard, good: Rating.Good, easy: Rating.Easy };
+    const historyByItem = new Map();
+    const dueIds = dueItems.map(x => x.id);
+    for (let start = 0; start < dueIds.length; start += 80) {
+      const chunk = dueIds.slice(start, start + 80);
+      let offset = 0;
+      while (true) {
+        const { data, error: historyError } = await db.from("review_events")
+          .select("item_id,rating,reviewed_at").eq("student_id", user.id)
+          .eq("mode", "flashcard").in("item_id", chunk)
+          .order("reviewed_at", { ascending: true }).range(offset, offset + 999);
+        if (historyError) throw historyError;
+        for (const event of data || []) {
+          if (!historyByItem.has(event.item_id)) historyByItem.set(event.item_id, []);
+          historyByItem.get(event.item_id).push(event);
+        }
+        if (!data || data.length < 1000) break;
+        offset += 1000;
+      }
+    }
+
+    function reviveCard(saved) {
+      return { ...saved, dueAt: new Date(saved.dueAt), lastReviewAt: saved.lastReviewAt ? new Date(saved.lastReviewAt) : null };
+    }
+    function makeCard(item) {
+      const previous = pmap.get(item.id);
+      if (previous?.fsrs_card && previous.fsrs_model_version === "FSRS-6") return reviveCard(previous.fsrs_card);
+      const history = historyByItem.get(item.id) || [];
+      let card = scheduler.newCard({
+        cardId: user.id + ":" + item.id,
+        now: history.length ? new Date(history[0].reviewed_at) : new Date()
+      });
+      for (const event of history) {
+        const grade = gradeFor[String(event.rating || "").toLowerCase()];
+        if (!grade) continue;
+        card = scheduler.review({ card, grade, now: new Date(event.reviewed_at) }).card;
+      }
+      // Keep the old due date while rebuilding memory state from legacy review logs.
+      if (previous?.due_at) card = { ...card, dueAt: new Date(previous.due_at) };
+      return card;
+    }
+
+    const cards = new Map(dueItems.map(item => [item.id, makeCard(item)]));
+    const queue = dueItems.slice();
+    const testCards = [];
+    const testCardIds = new Set();
+    let activeItem = null;
+    let cardStarted = Date.now();
+    let reviewedCount = 0;
+    let waitTimer = null;
+    let activeShortcutHandler = null;
+    const pendingReviewIds = new Map();
+
+    function clearWait() {
+      if (waitTimer !== null) { clearInterval(waitTimer); waitTimer = null; }
+    }
+    function queuePriority(item) {
+      const state = cards.get(item.id)?.scheduleStatus;
+      if (state === "learning" || state === "relearning") return 0;
+      if (!pmap.has(item.id)) return 2;
+      return 1;
+    }
+    function sortQueue() {
+      queue.sort((a,b)=>queuePriority(a)-queuePriority(b)||cards.get(a.id).dueAt.getTime()-cards.get(b.id).dueAt.getTime());
+    }
+    function queueCounts(active = null) {
+      const remaining = active ? [active,...queue] : queue.slice();
+      const counts = { fresh:0, learn:0, due:0 };
+      for (const item of remaining) {
+        const state = cards.get(item.id)?.scheduleStatus;
+        if (state === "learning" || state === "relearning") counts.learn++;
+        else if (!pmap.has(item.id)) counts.fresh++;
+        else counts.due++;
+      }
+      return counts;
+    }
+    function formatInterval(dueAt, from = new Date()) {
+      const ms = Math.max(0, new Date(dueAt).getTime() - from.getTime());
+      if (ms < 60000) return "less than 1m";
+      if (ms < 3600000) return Math.max(1, Math.round(ms / 60000)) + "m";
+      if (ms < 86400000) return Math.max(1, Math.round(ms / 3600000)) + "h";
+      const days = ms / 86400000;
+      return days < 30 ? Math.max(1, Math.round(days)) + "d" : Math.max(1, Math.round(days / 30)) + "mo";
+    }
+
+    function finishReview() {
+      clearWait();
+      if (activeShortcutHandler) { document.removeEventListener("keydown", activeShortcutHandler); activeShortcutHandler = null; }
+      const unique = [...new Map(testCards.map(x => [x.id, x])).values()];
+      if (!unique.length) { studentHome(); return; }
+      let q = 0, score = 0, answers = [], saving = false, saved = false;
+      const attemptId = crypto.randomUUID();
+      const startedAt = Date.now();
+
+      async function saveResult() {
+        if (saved || saving) return;
+        saving = true;
+        const { data, error } = await db.rpc("save_revision_test_result", {
+          p_attempt_id: attemptId,
+          p_deck_id: testDeckId,
+          p_answers: answers,
+          p_duration_seconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+        });
+        if (error || !data) {
+          saving = false;
+          showSaveError(error?.message || "The server did not return a saved test result.");
+          return;
+        }
+        score = Number(data.correct_answers || 0);
+        saved = true;
+        saving = false;
+        showComplete();
+      }
+      function showSaveError(message) {
+        app.innerHTML = '<section class="panel center"><div class="eyebrow">TEST COMPLETED</div><h1>' + score + ' / ' + unique.length + '</h1><p>Your score could not be saved. Keep this page open and retry.</p><p id="save-error" class="error"></p><button class="primary" id="retry-save">Retry saving result</button></section>';
+        $("#save-error").textContent = message;
+        $("#retry-save").onclick = saveResult;
+      }
+      function showComplete() {
+        app.innerHTML = '<section class="panel center"><div class="eyebrow">REVISION TEST COMPLETE</div><h1>' + score + ' / ' + unique.length + '</h1><p>You answered ' + Math.round(score / unique.length * 100) + '% correctly.</p><p class="muted">Your result has been saved.</p><button class="primary" id="return">Finish and return to homework</button></section>';
+        $("#return").onclick = studentHome;
+      }
+      function question() {
+        if (q >= unique.length) { saveResult(); return; }
+        const x = unique[q];
+        const expected = String(x.word || "").replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, " ").replace(/\b(sth|sb|smb|someone|something|somebody)\b/gi, " ").replace(/\s+/g, " ").trim();
+        app.innerHTML = '<div class="practice-head"><span class="pill">REVISION TEST</span><span class="muted">' + (q + 1) + ' / ' + unique.length + '</span></div><div class="progress"><i style="width:' + Math.round(q / unique.length * 100) + '%"></i></div><section class="study-card"><div class="eyebrow">WRITE THE ENGLISH WORD</div><h2>' + esc(x.definition) + '</h2></section><form id="word-test-form" class="test-answer-form"><input id="word-test-answer" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Type the English word" required><button class="primary">Check answer</button></form><p id="test-feedback" class="muted"></p>';
+        let askedAt = Date.now();
+        $("#word-test-answer").focus();
+        $("#word-test-form").onsubmit = e => {
+          e.preventDefault();
+          const input = $("#word-test-answer");
+          if (input.disabled) return;
+          const typed = input.value.trim();
+          const normalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9\s'-]/g, " ").replace(/\s+/g, " ").trim();
+          const oneEditAway = (a, b) => { if (a === b || Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, edits = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++edits > 1) return false; if (a.length > b.length) i++; else if (a.length < b.length) j++; else { i++; j++; } } return edits + (a.length - i) + (b.length - j) <= 1; };
+          const ok = window.VocabLearningCore?.isCorrectAnswer(typed,expected) ?? (normalize(typed) === normalize(expected));
+          if (ok) score++;
+          answers.push({ item_id: x.id, answer: typed, duration_seconds: Math.max(0, Math.round((Date.now() - askedAt) / 1000)) });
+          input.disabled = true;
+          $("#word-test-form button").disabled = true;
+          $("#test-feedback").textContent = ok ? "Correct!" : (oneEditAway(normalize(typed), normalize(expected)) ? "Almost! " : "") + "Correct answer: " + expected;
+          const next = document.createElement("button");
+          next.className = "primary wide";
+          next.textContent = q === unique.length - 1 ? "Save test result" : "Next question";
+          next.onclick = () => { q++; question(); };
+          $("#test-feedback").after(next);
+        };
+      }
+      question();
+    }
+
+    function waitForNext() {
+      clearWait();
+      sortQueue();
+      const dueAt = cards.get(queue[0].id).dueAt;
+      app.innerHTML = '<button class="link" id="exit">← My homework</button><section class="panel center"><div class="eyebrow">LEARNING STEP</div><h1>Next card in <span id="wait-time"></span></h1><p class="muted">Learning cards return when their step is due, just like Anki.</p><button class="primary" id="finish-now">Finish this session now</button></section>';
+      $("#exit").onclick = () => { clearWait(); if (activeShortcutHandler) document.removeEventListener("keydown", activeShortcutHandler); studentHome(); };
+      $("#finish-now").onclick = () => { clearWait(); queue.length = 0; finishReview(); };
+      const tick = () => {
+        const remaining = Math.max(0, dueAt.getTime() - Date.now());
+        const label = $("#wait-time");
+        if (label) label.textContent = formatInterval(new Date(Date.now() + remaining));
+        if (remaining <= 0) { clearWait(); draw(); }
+      };
+      tick();
+      waitTimer = setInterval(tick, 1000);
+    }
+
+    function draw() {
+      clearWait();
+      if (!queue.length) { finishReview(); return; }
+      sortQueue();
+      const now = new Date();
+      const nextIndex = queue.findIndex(item => cards.get(item.id).dueAt.getTime() <= now.getTime());
+      if (nextIndex < 0) { waitForNext(); return; }
+      activeItem = queue.splice(nextIndex, 1)[0];
+      const card = cards.get(activeItem.id);
+      const counts = queueCounts(activeItem);
+      const previews = Array.from(scheduler.preview({ card, now }));
+      const previewDue = grade => previews.find(x => x.grade === grade)?.card?.dueAt || now;
+      const againAt = previewDue(Rating.Again);
+      const hardAt = previewDue(Rating.Hard);
+      const goodAt = previewDue(Rating.Good);
+      cardStarted = Date.now();
+      const total = reviewedCount + queue.length + 1;
+      app.innerHTML = '<button class="link" id="exit">← My homework</button><div class="practice-head"><span class="pill">ANKI-STYLE · FSRS-6</span><span class="muted">' + (reviewedCount + 1) + ' reviews · ' + queue.length + ' waiting</span></div><div class="anki-queue-counts"><div class="queue-new"><b>' + counts.fresh + '</b><small>NEW</small></div><div class="queue-learn"><b>' + counts.learn + '</b><small>LEARN</small></div><div class="queue-due"><b>' + counts.due + '</b><small>DUE</small></div></div><div class="progress"><i style="width:' + Math.min(100, Math.round(reviewedCount / Math.max(1, total) * 100)) + '%"></i></div><section class="study-card" id="study-card"><div class="eyebrow">UZBEK DEFINITION</div><h1>' + esc(activeItem.definition) + '</h1><div id="answer" class="answer" hidden><div class="eyebrow">ENGLISH WORD</div><h2>' + esc(activeItem.word) + '</h2><button class="secondary" id="speak">🔊 Listen</button></div></section><div class="actions"><button class="secondary" id="reveal">Show answer <kbd>Space</kbd></button><div id="ratings" class="rating-actions" hidden><button class="rating-again" data-rating="again"><small>' + formatInterval(againAt, now) + '</small><b>Again <kbd>1</kbd></b></button><button class="rating-hard" data-rating="hard"><small>' + formatInterval(hardAt, now) + '</small><b>Hard <kbd>2</kbd></b></button><button class="rating-good" data-rating="good"><small>' + formatInterval(goodAt, now) + '</small><b>Good <kbd>3</kbd></b></button></div></div><p class="muted rating-hint" id="ratinghint" hidden>Again: forgot · Hard: remembered with difficulty · Good: remembered. Swipe left/right/up to rate.</p>';
+      $("#exit").onclick = () => { clearWait(); studentHome(); };
+      let answerRevealed = false;
+      const revealAnswer = () => {
+        if (answerRevealed) return;
+        answerRevealed = true;
+        $("#answer").hidden = false; $("#reveal").hidden = true;
+        $("#ratings").hidden = false; $("#ratinghint").hidden = false;
+        $("#speak").onclick = () => {
+          const utterance = new SpeechSynthesisUtterance(activeItem.word);
+          utterance.lang = "en-US"; speechSynthesis.speak(utterance);
+        };
+      };
+      $("#reveal").onclick = revealAnswer;
+      if (activeShortcutHandler) document.removeEventListener("keydown", activeShortcutHandler);
+      const shortcutHandler = ev => {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"")) return;
+        if (ev.code === "Space" && !answerRevealed) { ev.preventDefault(); revealAnswer(); return; }
+        if (!answerRevealed) return;
+        const rating = ev.key === "1" ? "again" : ev.key === "2" ? "hard" : ev.key === "3" ? "good" : null;
+        if (rating) { ev.preventDefault(); record(activeItem,rating,card); }
+      };
+      activeShortcutHandler = shortcutHandler;
+      document.addEventListener("keydown", shortcutHandler);
+      const studyCard = $("#study-card");
+      let touchStart = null;
+      studyCard?.addEventListener("touchstart",ev=>{const t=ev.changedTouches[0];touchStart={x:t.clientX,y:t.clientY};},{passive:true});
+      studyCard?.addEventListener("touchend",ev=>{
+        if(!touchStart||!answerRevealed)return;
+        const t=ev.changedTouches[0],dx=t.clientX-touchStart.x,dy=t.clientY-touchStart.y;
+        touchStart=null;
+        if(Math.max(Math.abs(dx),Math.abs(dy))<65)return;
+        const rating=Math.abs(dx)>Math.abs(dy)?(dx<0?"again":"good"):(dy<0?"hard":null);
+        if(rating)record(activeItem,rating,card);
+      },{passive:true});
+      document.querySelectorAll("[data-rating]").forEach(button => {
+        button.onclick = () => record(activeItem, button.dataset.rating, card);
+      });
+    }
+
+    async function record(item, rating, previousCard) {
+      const buttons = document.querySelectorAll("[data-rating]");
+      buttons.forEach(button => { button.disabled = true; });
+      if (activeShortcutHandler) { document.removeEventListener("keydown", activeShortcutHandler); activeShortcutHandler = null; }
+      try {
+        const now = new Date();
+        const grade = gradeFor[rating];
+        if (!grade) throw new Error("Unsupported review rating.");
+        const duration = Math.max(1, Math.round((Date.now() - cardStarted) / 1000));
+        const clientReviewId = pendingReviewIds.get(item.id) || crypto.randomUUID();
+        pendingReviewIds.set(item.id, clientReviewId);
+        const { data: serverResult, error: saveError } = await db.functions.invoke("student-review", {
+          body: { item_id: item.id, rating, duration_seconds: duration, client_review_id: clientReviewId }
+        });
+        if (saveError) throw saveError;
+        if (!serverResult?.card) throw new Error("The review server did not return the updated card state.");
+        const nextCard = {
+          ...serverResult.card,
+          dueAt: new Date(serverResult.card.dueAt),
+          lastReviewAt: serverResult.card.lastReviewAt ? new Date(serverResult.card.lastReviewAt) : null
+        };
+        const dueAt = nextCard.dueAt;
+        const cardJson = JSON.parse(JSON.stringify(nextCard));
+        pendingReviewIds.delete(item.id);
+        const nextInterval = Number(nextCard.scheduledDays ?? Math.max(0, (dueAt.getTime() - now.getTime()) / 86400000));
+        pmap.set(item.id, {
+          ...(pmap.get(item.id) || {}), item_id: item.id,
+          due_at: dueAt.toISOString(), interval_days: nextInterval,
+          repetitions: Number(nextCard.reps || 0), fsrs_card: cardJson,
+          fsrs_model_version: "FSRS-6", fsrs_desired_retention: runtime.desiredRetention
+        });
+        cards.set(item.id, nextCard);
+        if (!testCardIds.has(item.id)) { testCardIds.add(item.id); testCards.push(item); }
+        reviewedCount++;
+        if (nextCard.scheduleStatus === "learning" || nextCard.scheduleStatus === "relearning") queue.push(item);
+        draw();
+      } catch (saveError) {
+        buttons.forEach(button => { button.disabled = false; });
+        alert(saveError.message || String(saveError));
+      }
+    }
+
+    draw();
+  } catch (err) {
+    alert(err.message || String(err));
   }
-  question();
- }
-
- /* One flashcard */
- function draw(){
-  if(i>=queue.length){finishReview();return}
-  const x=queue[i],p=pmap.get(x.id),times=intervals(p);
-  cardStarted=Date.now();
-  app.innerHTML='<button class="link" id="exit">← My homework</button><div class="practice-head"><span class="pill">SPACED REPETITION</span><span class="muted">'+(i+1)+' / '+queue.length+'</span></div><div class="progress"><i style="width:'+Math.round(i/queue.length*100)+'%"></i></div><section class="study-card"><div class="eyebrow">UZBEK DEFINITION</div><h1>'+esc(x.definition)+'</h1><div id="answer" class="answer" hidden><div class="eyebrow">ENGLISH WORD</div><h2>'+esc(x.word)+'</h2><button class="secondary" id="speak">🔊 Listen</button></div></section><div class="actions"><button class="secondary" id="reveal">Reveal English word</button><div id="ratings" class="rating-actions" hidden><button class="rating-again" data-rating="again"><small>'+fmt(times.again)+'</small><b>Again</b></button><button class="rating-hard" data-rating="hard"><small>'+fmt(times.hard)+'</small><b>Hard</b></button><button class="rating-good" data-rating="good"><small>'+fmt(times.good)+'</small><b>Good</b></button><button class="rating-easy" data-rating="easy"><small>'+fmt(times.easy)+'</small><b>Easy</b></button></div></div><p class="muted rating-hint" id="ratinghint" hidden>Again: forgot it · Hard: difficult to recall · Good: remembered · Easy: very easy.</p>';
-  $("#exit").onclick=studentHome;
-  $("#reveal").onclick=()=>{
-   $("#answer").hidden=false;$("#reveal").hidden=true;$("#ratings").hidden=false;$("#ratinghint").hidden=false;
-   $("#speak").onclick=()=>{const u=new SpeechSynthesisUtterance(x.word);u.lang="en-US";speechSynthesis.speak(u)};
-  };
-  document.querySelectorAll("[data-rating]").forEach(b=>b.onclick=()=>record(x,b.dataset.rating,p));
- }
-
- async function record(x,rating,previous){
-  let ease=Number(previous?.ease_factor??2.5),interval=Number(previous?.interval_days??0),reps=Number(previous?.repetitions??0),days=0;
-  if(rating==="again"){ease=Math.max(1.3,ease-.2);days=1/1440;reps=0}
-  else if(rating==="hard"){ease=Math.max(1.3,ease-.15);days=interval<1?6/1440:Math.max(1,interval*1.2);reps=Math.max(1,reps)}
-  else if(rating==="good"){days=interval<1?(reps?1:10/1440):Math.max(1,interval*ease);reps++}
-  else{ease=Math.min(3,ease+.15);days=interval<1?4:Math.max(4,interval*ease*1.3);reps++}
-  const now=new Date(),due=new Date(now.getTime()+days*86400000);
-  const payload={student_id:user.id,item_id:x.id,due_at:due.toISOString(),interval_days:days,ease_factor:ease,repetitions:reps,last_reviewed_at:now.toISOString(),updated_at:now.toISOString()};
-  const {error:upErr}=await db.from("student_card_progress").upsert(payload,{onConflict:"student_id,item_id"});
-  if(upErr){alert(upErr.message);return}
-  const duration=Math.max(1,Math.round((Date.now()-cardStarted)/1000));
-  const {error:re}=await db.from("review_events").insert({student_id:user.id,item_id:x.id,is_correct:rating!=="again",mode:"flashcard",rating,interval_days:Number(previous?.interval_days||0),duration_seconds:duration});
-  if(re){alert(re.message);return}
-  testCards.push(x);
-  pmap.set(x.id,payload);
-  if(rating==="again")queue.push(x); /* see a forgotten card again before the session ends */
-  i++;
-  draw();
- }
- draw();
-}catch(err){alert(err.message)}}
-
+}
 db.auth.onAuthStateChange(event=>{if(event==="SIGNED_OUT")authScreen()});
 boot();
 })();
