@@ -165,20 +165,35 @@ async function practice(id) {
     const Rating = runtime.Rating;
     const setIdsForSession = String(id).split(",").filter(Boolean);
     const items = await fetchAllRows(db.from("vocabulary_items").select("id,word,definition,set_id").in("set_id", setIdsForSession).order("position"));
-    const progress = await fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions,fsrs_card,fsrs_model_version").eq("student_id", user.id));
+    const progress = await fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions,fsrs_card,fsrs_model_version,first_reviewed_at").eq("student_id", user.id));
     const { data: testSetRows, error: testSetError } = await db.from("vocabulary_sets").select("id,deck_id").in("id", setIdsForSession);
     if (testSetError) throw testSetError;
     const testDeckIds = [...new Set((testSetRows || []).map(x => x.deck_id).filter(Boolean))];
     const testDeckId = testDeckIds.length === 1 ? testDeckIds[0] : null;
+    const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+    const [reviewCountResult,newCountResult,limitsResult] = await Promise.all([
+      db.from("review_events").select("id",{count:"exact",head:true}).eq("student_id",user.id).eq("mode","flashcard").gte("reviewed_at",todayStart.toISOString()),
+      db.from("student_card_progress").select("item_id",{count:"exact",head:true}).eq("student_id",user.id).gte("first_reviewed_at",todayStart.toISOString()),
+      db.from("fsrs_settings").select("new_cards_per_day,max_reviews_per_day").eq("id",true).single()
+    ]);
+    if(reviewCountResult.error)throw reviewCountResult.error;
+    if(newCountResult.error)throw newCountResult.error;
+    if(limitsResult.error)throw limitsResult.error;
+    const reviewsToday=reviewCountResult.count||0,newCardsToday=newCountResult.count||0;
+    const reviewLimitReached=reviewsToday>=Number(limitsResult.data.max_reviews_per_day||200);
+    const newLimitReached=newCardsToday>=Number(limitsResult.data.new_cards_per_day??20);
     if (!items?.length) { alert("This unit has no words yet."); return; }
 
     const pmap = new Map((progress || []).map(p => [p.item_id, p]));
     const dueItems = items.filter(x => {
+      if(reviewLimitReached)return false;
       const p = pmap.get(x.id);
-      return !p || (window.VocabLearningCore?.isCardDue(p,Date.now()) ?? new Date(p.due_at).getTime() <= Date.now());
+      if(!p)return !newLimitReached;
+      return window.VocabLearningCore?.isCardDue(p,Date.now()) ?? new Date(p.due_at).getTime() <= Date.now();
     });
     if (!dueItems.length) {
-      app.innerHTML = '<section class="panel center"><h1>No cards due right now</h1><p class="muted">Learning steps will return when they are due.</p><button class="primary" id="return">Back to homework</button></section>';
+      const reason = reviewLimitReached ? "You have reached today's review limit." : newLimitReached ? "You have reached today's new-card limit; existing reviews will remain available." : "Learning steps will return when they are due.";
+      app.innerHTML = '<section class="panel center"><h1>No cards to study right now</h1><p class="muted">'+esc(reason)+'</p><button class="primary" id="return">Back to homework</button></section>';
       $("#return").onclick = studentHome;
       return;
     }
