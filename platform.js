@@ -175,7 +175,7 @@ async function practice(id) {
     const pmap = new Map((progress || []).map(p => [p.item_id, p]));
     const dueItems = items.filter(x => {
       const p = pmap.get(x.id);
-      return !p || new Date(p.due_at).getTime() <= Date.now();
+      return !p || (window.VocabLearningCore?.isCardDue(p,Date.now()) ?? new Date(p.due_at).getTime() <= Date.now());
     });
     if (!dueItems.length) {
       app.innerHTML = '<section class="panel center"><h1>No cards due right now</h1><p class="muted">Learning steps will return when they are due.</p><button class="primary" id="return">Back to homework</button></section>';
@@ -295,7 +295,7 @@ async function practice(id) {
           const typed = input.value.trim();
           const normalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9\s'-]/g, " ").replace(/\s+/g, " ").trim();
           const oneEditAway = (a, b) => { if (a === b || Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, edits = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++edits > 1) return false; if (a.length > b.length) i++; else if (a.length < b.length) j++; else { i++; j++; } } return edits + (a.length - i) + (b.length - j) <= 1; };
-          const ok = normalize(typed) === normalize(expected);
+          const ok = window.VocabLearningCore?.isCorrectAnswer(typed,expected) ?? (normalize(typed) === normalize(expected));
           if (ok) score++;
           answers.push({ item_id: x.id, answer: typed, duration_seconds: Math.max(0, Math.round((Date.now() - askedAt) / 1000)) });
           input.disabled = true;
