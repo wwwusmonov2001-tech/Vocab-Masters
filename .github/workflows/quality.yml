@@ -23,5 +23,7 @@ jobs:
           node --input-type=module --check < fsrs-loader.js
           node --check teacher/teacher.js
           node --check learning-core.mjs
+      - name: Install pinned FSRS test dependency
+        run: npm install --no-save --package-lock=false ts-fsrs@6.0.1
       - name: Run learning engine tests
         run: node --test tests/*.test.mjs
