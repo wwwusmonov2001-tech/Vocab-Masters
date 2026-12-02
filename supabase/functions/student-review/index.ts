@@ -67,7 +67,7 @@ Deno.serve(async(req:Request)=>{
   const definition=defineScheduler({model:FSRS6Model,chrono:dateChrono}).use(schedulerDesiredRetentionMiddleware,schedulerLearningStepsMiddleware,schedulerMaximumIntervalMiddleware,schedulerFuzzingMiddleware);
   const desiredRetention=Number(settings.desired_retention??0.9);
   const weights=Array.isArray(settings.weights)&&settings.weights.length===21?settings.weights.map(Number):FSRS6_DEFAULT_WEIGHTS;
-  const learningSteps=settings.learning_steps||["1m","10m"],relearningSteps=settings.relearning_steps||["1m"];
+  const learningSteps=settings.learning_steps||["1m","10m"],relearningSteps=settings.relearning_steps||["10m"];
   const scheduler=definition.create({config:{weights,enableShortTerm:true,numRelearningSteps:relearningSteps.length,desiredRetention,learningSteps,relearningSteps,graduatingInterval:1,allowModelOverride:false,maximumInterval:Number(settings.maximum_interval||36500),enableFuzz:true}});
   const {data:progress,error:progressError}=await admin.from("student_card_progress").select("due_at,interval_days,fsrs_card,fsrs_model_version,updated_at").eq("student_id",caller.id).eq("item_id",itemId).maybeSingle();
   if(progressError)return json({error:"Could not load card progress."},500,origin);
