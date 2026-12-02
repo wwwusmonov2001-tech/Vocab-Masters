@@ -24,22 +24,22 @@ async function boot(){
  await loadData();render("overview");
 }
 let itemCounts={};
-async function countItems(){const counts={};for(let from=0;;from+=1000){const {data,error}=await db.from("vocabulary_items").select("set_id").order("id").range(from,from+999);if(error)throw error;for(const r of data)counts[r.set_id]=(counts[r.set_id]||0)+1;if(data.length<1000)break}return counts}
+async function fetchAllRows(query){const rows=[];for(let from=0;;from+=1000){const {data,error}=await query.range(from,from+999);if(error)throw error;rows.push(...(data||[]));if(!data||data.length<1000)break}return rows}
+async function countItems(){const rows=await fetchAllRows(db.from("vocabulary_items").select("set_id").order("id"));const counts={};for(const r of rows)counts[r.set_id]=(counts[r.set_id]||0)+1;return counts}
 async function loadData(){
  const results=await Promise.all([
-  db.from("vocabulary_sets").select("*").order("created_at",{ascending:false}),
-  db.from("profiles").select("id,email,username,name,created_at").eq("role","student").order("created_at",{ascending:false}),
-  db.from("review_events").select("student_id,is_correct,item_id,reviewed_at,rating,interval_days"),
-  db.from("vocabulary_assignments").select("student_id,set_id,due_at"),
-  db.from("student_groups").select("*").order("name"),
-  db.from("group_members").select("group_id,student_id"),
-  db.from("student_card_progress").select("student_id,item_id,due_at,repetitions"),
-  db.from("decks").select("*").order("title"),
-  db.from("deck_groups").select("deck_id,group_id,due_at"),
-  db.from("revision_test_results").select("student_id,set_id,correct_answers,total_questions,score_percent,duration_seconds,completed_at").order("completed_at",{ascending:false})
+  fetchAllRows(db.from("vocabulary_sets").select("*").order("created_at",{ascending:false})),
+  fetchAllRows(db.from("profiles").select("id,email,username,name,created_at").eq("role","student").order("created_at",{ascending:false})),
+  fetchAllRows(db.from("review_events").select("student_id,is_correct,item_id,reviewed_at,rating,interval_days,duration_seconds,mode").order("reviewed_at",{ascending:false})),
+  fetchAllRows(db.from("vocabulary_assignments").select("student_id,set_id,due_at,source_group_id")),
+  fetchAllRows(db.from("student_groups").select("*").order("name")),
+  fetchAllRows(db.from("group_members").select("group_id,student_id")),
+  fetchAllRows(db.from("student_card_progress").select("student_id,item_id,due_at,repetitions,interval_days,fsrs_card")),
+  fetchAllRows(db.from("decks").select("*").order("title")),
+  fetchAllRows(db.from("deck_groups").select("deck_id,group_id,due_at")),
+  fetchAllRows(db.from("revision_test_results").select("student_id,set_id,set_ids,deck_id,correct_answers,total_questions,score_percent,duration_seconds,completed_at").order("completed_at",{ascending:false}))
  ]);
- for(const r of results)if(r.error)throw r.error;
- [sets,students,reviews,assignments,groups,members,window.cardProgress,decks,deckGroups,tests]=results.map(r=>r.data||[]);
+ [sets,students,reviews,assignments,groups,members,window.cardProgress,decks,deckGroups,tests]=results;
  itemCounts=await countItems();
 }
 function tableSets(list){
@@ -48,11 +48,17 @@ function tableSets(list){
 }
 function studentTable(){
  if(!students.length)return '<p class="empty">No student accounts yet.</p>';
- return '<div class="table-wrap"><table><thead><tr><th>Student</th><th>Group</th><th>Review attempts</th><th>Retention (30d)</th><th>Mature retention</th><th>Tests (avg/latest)</th><th>Due cards</th><th>Assigned sets</th><th>Assign vocabulary</th><th>Join group</th><th>Account actions</th></tr></thead><tbody>'+students.map(s=>{
- const ev=reviews.filter(x=>x.student_id===s.id),recent=ev.filter(x=>new Date(x.reviewed_at).getTime()>=Date.now()-30*86400000),acc=recent.length?Math.round(recent.filter(x=>x.rating?x.rating!=="again":x.is_correct).length/recent.length*100):null,mature=ev.filter(x=>Number(x.interval_days||0)>=21),matureRate=mature.length?Math.round(mature.filter(x=>x.rating?x.rating!=="again":x.is_correct).length/mature.length*100):null,due=(window.cardProgress||[]).filter(x=>x.student_id===s.id&&new Date(x.due_at).getTime()<=Date.now()).length;
+ return '<div class="table-wrap"><table><thead><tr><th>Student</th><th>Group</th><th>Review attempts</th><th>Retention (30d)</th><th>Mature retention</th><th>Tests (avg/latest)</th><th>Due cards</th><th>Assigned sets</th><th>Study risk</th><th>Assign vocabulary</th><th>Join group</th><th>Account actions</th></tr></thead><tbody>'+students.map(s=>{
+ const ev=reviews.filter(x=>x.student_id===s.id),recent=ev.filter(x=>new Date(x.reviewed_at).getTime()>=Date.now()-30*86400000),acc=recent.length?Math.round(recent.filter(x=>x.rating?x.rating!=="again":x.is_correct).length/recent.length*100):null,mature=ev.filter(x=>Number(x.interval_days||0)>=21),matureRate=mature.length?Math.round(mature.filter(x=>x.rating?x.rating!=="again":x.is_correct).length/mature.length*100):null;
+ const cardRows=(window.cardProgress||[]).filter(x=>x.student_id===s.id),due=cardRows.filter(x=>new Date(x.due_at).getTime()<=Date.now()).length,overdue=cardRows.filter(x=>Date.now()-new Date(x.due_at).getTime()>3*86400000).length;
  const gs=members.filter(m=>m.student_id===s.id).map(m=>groups.find(g=>g.id===m.group_id)?.name).filter(Boolean).join(", ");
  const st=tests.filter(x=>x.student_id===s.id),avgTest=st.length?Math.round(st.reduce((n,x)=>n+Number(x.score_percent),0)/st.length):null,lastTest=st[0];
- return '<tr><td><b>'+esc(s.name||"Student")+'</b><small>@'+esc(s.username||"")+'</small></td><td>'+esc(gs||"—")+'</td><td>'+ev.length+'</td><td>'+(acc===null?'—':acc+'%')+'</td><td>'+(matureRate===null?'—':matureRate+'%')+'</td><td>'+(avgTest===null?'—':avgTest+'% avg · '+Number(lastTest.score_percent).toFixed(0)+'% latest')+'</td><td>'+due+'</td><td>'+assignments.filter(a=>a.student_id===s.id).length+'</td><td><div class="unit-line"><select data-set-for="'+s.id+'"><option value="">Choose set</option>'+sets.filter(x=>x.is_published).map(x=>'<option value="'+x.id+'">'+esc(x.title)+'</option>').join("")+'</select><button class="small" data-assign="'+s.id+'">Assign</button></div></td><td><div class="unit-line"><select data-group-for="'+s.id+'"><option value="">Choose group</option>'+groups.map(g=>'<option value="'+g.id+'">'+esc(g.name)+'</option>').join("")+'</select><button class="small" data-join-group="'+s.id+'">Add</button></div></td><td><div class="unit-line"><button class="small" data-reset-student="'+s.id+'">Reset password</button><button class="small danger" data-delete-student="'+s.id+'">Delete</button></div></td></tr>';
+ const assignedSets=new Set(assignments.filter(a=>a.student_id===s.id).map(a=>a.set_id)),studentGroups=members.filter(m=>m.student_id===s.id).map(m=>m.group_id);
+ for(const link of deckGroups.filter(x=>studentGroups.includes(x.group_id)))for(const set of sets.filter(x=>x.deck_id===link.deck_id&&x.is_published))assignedSets.add(set.id);
+ const lastActivity=ev.length?Math.max(...ev.map(x=>new Date(x.reviewed_at).getTime())):0,flashcards=recent.filter(x=>x.mode==="flashcard"),againRate=flashcards.filter(x=>x.rating==="again").length/Math.max(1,flashcards.length),inactive=assignedSets.size>0&&(!lastActivity||Date.now()-lastActivity>7*86400000);
+ const risk=overdue>=10||againRate>=0.45||inactive?"High":overdue>=3||againRate>=0.3?"Watch":"On track";
+ const nextAction=inactive?"Contact student":overdue>=10?"Clear overdue queue":againRate>=0.45?"Review difficult vocabulary":risk==="Watch"?"Monitor this week":"No action needed";
+ return '<tr><td><b>'+esc(s.name||"Student")+'</b><small>@'+esc(s.username||"")+'</small></td><td>'+esc(gs||"—")+'</td><td>'+ev.length+'</td><td>'+(acc===null?'—':acc+'%')+'</td><td>'+(matureRate===null?'—':matureRate+'%')+'</td><td>'+(avgTest===null?'—':avgTest+'% avg · '+Number(lastTest.score_percent).toFixed(0)+'% latest')+'</td><td>'+due+'</td><td>'+assignedSets.size+'</td><td><b>'+risk+'</b><small>'+nextAction+'</small></td><td><div class="unit-line"><select data-set-for="'+s.id+'"><option value="">Choose set</option>'+sets.filter(x=>x.is_published).map(x=>'<option value="'+x.id+'">'+esc(x.title)+'</option>').join("")+'</select><button class="small" data-assign="'+s.id+'">Assign</button></div></td><td><div class="unit-line"><select data-group-for="'+s.id+'"><option value="">Choose group</option>'+groups.map(g=>'<option value="'+g.id+'">'+esc(g.name)+'</option>').join("")+'</select><button class="small" data-join-group="'+s.id+'">Add</button></div></td><td><div class="unit-line"><button class="small" data-reset-student="'+s.id+'">Reset password</button><button class="small danger" data-delete-student="'+s.id+'">Delete</button></div></td></tr>';
  }).join("")+'</tbody></table></div>';
 }
 function groupsPage(){
