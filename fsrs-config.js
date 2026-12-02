@@ -8,6 +8,6 @@ window.VOCAB_FSRS_CONFIG = window.VOCAB_FSRS_CONFIG || {
   desiredRetention: 0.90,
   weights: null,
   learningSteps: ["1m", "10m"],
-  relearningSteps: ["1m"],
+  relearningSteps: ["10m"],
   maximumInterval: 36500
 };
