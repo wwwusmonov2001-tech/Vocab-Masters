@@ -25,3 +25,22 @@
 .deck-table .deck-row:hover,.deck-table .deck-row:focus-visible{background:var(--surface-2,#f4f6fa);outline:2px solid var(--brand);outline-offset:-2px}
 .rating-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:600px){.rating-actions{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* AnkiDroid-inspired study and deck-picker refinements (independent implementation). */
+.deck-picker-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:12px}
+.deck-picker-heading h2{margin-bottom:4px}
+.deck-picker-heading p{margin-top:0}
+.deck-search{max-width:260px;min-width:180px}
+.deck-row[data-depth="1"] td:first-child{padding-left:34px}
+.deck-row[data-depth="2"] td:first-child{padding-left:54px}
+.deck-row[data-depth="3"] td:first-child{padding-left:74px}
+.deck-row[data-depth="1"] td:first-child b:before,.deck-row[data-depth="2"] td:first-child b:before,.deck-row[data-depth="3"] td:first-child b:before{content:"↳";color:var(--muted);margin-right:8px}
+.anki-queue-counts{display:flex;justify-content:center;gap:clamp(22px,8vw,90px);padding:14px 18px;margin:12px 0 16px;border:1px solid var(--border,#e5e7eb);border-radius:14px;background:var(--surface,#fff)}
+.anki-queue-counts>div{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:44px}
+.anki-queue-counts b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.anki-queue-counts small{font-size:.68rem;font-weight:750;letter-spacing:.09em}
+.queue-new{color:#3976c8}.queue-learn{color:#c65d68}.queue-due{color:#23956e}
+.study-card{touch-action:pan-y;user-select:text}
+kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.25em;padding:1px 4px;margin-left:4px;border:1px solid currentColor;border-radius:4px;font-size:.68em;opacity:.72}
+.rating-actions button{min-height:76px}
+@media(max-width:560px){.deck-picker-heading{display:block}.deck-search{max-width:none;width:100%;margin-top:8px}.anki-queue-counts{gap:14px}.rating-actions{gap:7px}.rating-actions button{padding:10px 6px}}
