@@ -83,7 +83,7 @@ async function saveFsrsSettings(e){
   const retention=Number($("#fsrs-retention").value),maximum=Number($("#fsrs-max-interval").value);
   const parseSteps=id=>$("#"+id).value.split(",").map(x=>x.trim()).filter(Boolean);
   const learning=parseSteps("fsrs-learning"),relearning=parseSteps("fsrs-relearning"),raw=$("#fsrs-weights").value.trim();
-  const weights=raw?(raw.startsWith("[")?JSON.parse(raw):raw.split(/[\\s,]+/).filter(Boolean).map(Number)):null;
+  const weights=raw?(raw.startsWith("[")?JSON.parse(raw):raw.split(/[\s,]+/).filter(Boolean).map(Number)):null;
   if(!Number.isFinite(retention)||retention<0.7||retention>0.99)throw new Error("Desired retention must be between 0.70 and 0.99.");
   if(!Number.isInteger(maximum)||maximum<1||maximum>36500)throw new Error("Maximum interval must be between 1 and 36500 days.");
   if(!learning.length||!relearning.length||[...learning,...relearning].some(x=>!/^\\d+(s|m|h|d)$/.test(x)))throw new Error("Use learning steps such as 1m, 10m and relearning steps such as 1m.");
