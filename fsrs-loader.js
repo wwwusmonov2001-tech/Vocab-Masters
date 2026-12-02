@@ -2,7 +2,7 @@
  * Vocab Masters FSRS-6 runtime.
  * Pinned to ts-fsrs 6.0.1 and Anki's FSRS-6 model family.
  * Default policy: 90% desired retention; 1m / 10m learning steps.
- * Supply optimized Anki weights through window.VOCAB_FSRS_CONFIG.weights when available.
+ * The active shared preset is loaded from Supabase before the student app starts.
  */
 import { defineScheduler, dateChrono, Rating } from "https://esm.sh/ts-fsrs@6.0.1?bundle";
 import { validateFsrsConfig, cardBucket, isCardDue, isCorrectAnswer } from "./learning-core.mjs";
