@@ -23,7 +23,7 @@ try {
     desiredRetention: savedSettings?.desired_retention ?? window.VOCAB_FSRS_CONFIG?.desiredRetention ?? 0.9,
     weights: savedSettings?.weights?.length === 21 ? savedSettings.weights : window.VOCAB_FSRS_CONFIG?.weights,
     learningSteps: savedSettings?.learning_steps ?? window.VOCAB_FSRS_CONFIG?.learningSteps ?? ["1m","10m"],
-    relearningSteps: savedSettings?.relearning_steps ?? window.VOCAB_FSRS_CONFIG?.relearningSteps ?? ["1m"]
+    relearningSteps: savedSettings?.relearning_steps ?? window.VOCAB_FSRS_CONFIG?.relearningSteps ?? ["10m"]
   });
   const definition = defineScheduler({ model: FSRS6Model, chrono: dateChrono })
     .use(schedulerDesiredRetentionMiddleware, schedulerLearningStepsMiddleware, schedulerMaximumIntervalMiddleware, schedulerFuzzingMiddleware);
