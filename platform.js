@@ -83,53 +83,72 @@ function retentionPanel(reviews){
 }
 
 /* ---------- Student home ---------- */
+async function fetchAllRows(query){
+ const rows=[];let from=0;
+ while(true){
+  const {data,error}=await query.range(from,from+999);
+  if(error)throw error;
+  rows.push(...(data||[]));
+  if(!data||data.length<1000)break;
+  from+=1000;
+ }
+ return rows;
+}
 async function studentHome(){try{
- const [a,e,s,pr,dk]=await Promise.all([
-  db.from("vocabulary_assignments").select("set_id,due_at").eq("student_id",user.id),
-  db.from("review_events").select("item_id,is_correct,reviewed_at,rating,interval_days,duration_seconds").eq("student_id",user.id),
-  db.from("vocabulary_sets").select("id,title,description,level,deck_id").eq("is_published",true),
-  db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions").eq("student_id",user.id),
-  db.from("decks").select("id,title")
+ const [assignments,members,reviews,progress,publishedSets]=await Promise.all([
+  fetchAllRows(db.from("vocabulary_assignments").select("set_id,due_at").eq("student_id",user.id)),
+  fetchAllRows(db.from("group_members").select("group_id").eq("student_id",user.id)),
+  fetchAllRows(db.from("review_events").select("item_id,is_correct,reviewed_at,rating,interval_days,duration_seconds").eq("student_id",user.id).order("reviewed_at",{ascending:false})),
+  fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,repetitions,fsrs_card,fsrs_model_version").eq("student_id",user.id)),
+  fetchAllRows(db.from("vocabulary_sets").select("id,title,description,level,deck_id").eq("is_published",true))
  ]);
- for(const q of [a,e,s,pr,dk])if(q.error)throw q.error;
- const assigned=a.data||[];
- const ids=[...new Set(assigned.map(x=>x.set_id))];
- const allSets=(s.data||[]).filter(x=>ids.includes(x.id));
- const reviews=e.data||[],progress=pr.data||[];
- const {data:items,error:itemsError}=ids.length
-  ?await db.from("vocabulary_items").select("id,set_id").in("set_id",ids)
-  :{data:[],error:null};
- if(itemsError)throw itemsError;
- const pmap=new Map(progress.map(x=>[x.item_id,x]));
+ const groupIds=[...new Set((members||[]).map(x=>x.group_id))];
+ const groupAssignments=groupIds.length?await fetchAllRows(db.from("deck_groups").select("deck_id,due_at").in("group_id",groupIds)):[];
+ const individualIds=[...new Set((assignments||[]).map(x=>x.set_id))];
+ const groupDeckIds=[...new Set(groupAssignments.map(x=>x.deck_id))];
+ const allSets=(publishedSets||[]).filter(x=>individualIds.includes(x.id)||groupDeckIds.includes(x.deck_id));
+ if(!allSets.length){
+  app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Your teacher has not assigned a deck yet.</p></div></div><section class="panel"><h2>Your decks</h2><p class="muted">When your teacher assigns vocabulary individually or to one of your groups, it will appear here.</p></section>';
+  return;
+ }
+ const deckIds=[...new Set(allSets.map(x=>x.deck_id).filter(Boolean))];
+ const decks=deckIds.length?await fetchAllRows(db.from("decks").select("id,title").in("id",deckIds)):[];
+ const setIds=allSets.map(x=>x.id);
+ const items=await fetchAllRows(db.from("vocabulary_items").select("id,set_id").in("set_id",setIds));
+ const progressMap=new Map((progress||[]).map(x=>[x.item_id,x]));
  const now=Date.now(),deckRows=new Map();
  for(const set of allSets){
   const key=set.deck_id||"standalone";
-  const title=(dk.data||[]).find(d=>d.id===set.deck_id)?.title||"Standalone";
-  if(!deckRows.has(key))deckRows.set(key,{id:key,title,sets:[],fresh:0,learn:0,due:0});
+  const title=(decks||[]).find(d=>d.id===set.deck_id)?.title||"Standalone";
+  if(!deckRows.has(key))deckRows.set(key,{id:key,title,sets:[],fresh:0,learn:0,due:0,total:0});
   deckRows.get(key).sets.push(set);
  }
  for(const item of items||[]){
   const set=allSets.find(x=>x.id===item.set_id);
   if(!set)continue;
-  const row=deckRows.get(set.deck_id||"standalone"),p=pmap.get(item.id);
-  if(!p)row.fresh++;
-  else if(Number(p.interval_days||0)<1)row.learn++;
-  else if(new Date(p.due_at).getTime()<=now)row.due++;
+  const row=deckRows.get(set.deck_id||"standalone");
+  row.total++;
+  const p=progressMap.get(item.id);
+  if(!p){row.fresh++;continue}
+  if(new Date(p.due_at).getTime()>now)continue;
+  const state=p.fsrs_card?.scheduleStatus;
+  if(state==="learning"||state==="relearning"||(!state&&Number(p.interval_days||0)<1))row.learn++;
+  else row.due++;
  }
  const passed=x=>x.rating?x.rating!=="again":x.is_correct;
- const recent=reviews.filter(x=>new Date(x.reviewed_at).getTime()>=now-30*86400000);
+ const recent=(reviews||[]).filter(x=>new Date(x.reviewed_at).getTime()>=now-30*86400000);
  const acc=recent.length?Math.round(recent.filter(passed).length/recent.length*100):0;
- const mature=reviews.filter(x=>Number(x.interval_days||0)>=21);
+ const mature=(reviews||[]).filter(x=>Number(x.interval_days||0)>=21);
  const matureRate=mature.length?Math.round(mature.filter(passed).length/mature.length*100):null;
- const due=progress.filter(x=>new Date(x.due_at).getTime()<=now).length;
- app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Choose a deck to study its vocabulary with spaced repetition.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+reviews.length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Due cards</span><b>'+due+'</b></div></div>'+retentionPanel(reviews)+'<section class="panel"><h2>Your decks</h2><p class="muted">Select a deck to study all its vocabulary sets. New = never reviewed · Learn = in learning steps · Due = ready for review.</p><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckRows.size?[...deckRows.values()].map(d=>'<tr class="deck-row" data-open="'+d.sets.map(x=>x.id).join(",")+'" tabindex="0" role="button" aria-label="Study deck '+esc(d.title)+'"><td><b>'+esc(d.title)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+' · Study deck →</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div></section>';
+ const due=[...deckRows.values()].reduce((n,d)=>n+d.due+d.learn,0);
+ app.innerHTML='<div class="dash-head"><div><div class="eyebrow">YOUR LEARNING SPACE</div><h1>Welcome, '+esc(profile.name||"student")+'!</h1><p class="muted">Choose a deck to study its vocabulary with spaced repetition.</p></div></div><div class="stats"><div class="stat"><span>Review attempts</span><b>'+(reviews||[]).length+'</b></div><div class="stat"><span>Retention (30 days)</span><b>'+(recent.length?acc+"%":"—")+'</b></div><div class="stat"><span>Mature retention</span><b>'+(matureRate===null?"—":matureRate+"%")+'</b></div><div class="stat"><span>Cards due</span><b>'+due+'</b></div></div>'+retentionPanel(reviews||[])+'<section class="panel"><h2>Your decks</h2><p class="muted">New = never reviewed · Learn = learning steps ready · Due = reviews ready now.</p><div class="table-wrap"><table class="deck-table"><thead><tr><th>Deck</th><th>New</th><th>Learn</th><th>Due</th></tr></thead><tbody>'+(deckRows.size?[...deckRows.values()].map(d=>'<tr class="deck-row" data-open="'+d.sets.map(x=>x.id).join(",")+'" tabindex="0" role="button" aria-label="Study deck '+esc(d.title)+'"><td><b>'+esc(d.title)+'</b><small>'+d.sets.length+' vocabulary '+(d.sets.length===1?'set':'sets')+' · '+d.total+' cards · Study deck →</small></td><td class="count-new">'+d.fresh+'</td><td class="count-learn">'+d.learn+'</td><td class="count-due">'+d.due+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">No decks assigned yet.</td></tr>')+'</tbody></table></div></section>';
  document.querySelectorAll("[data-open]").forEach(b=>{
   b.onclick=()=>practice(b.dataset.open);
-  if(b.tagName==="TR")b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();practice(b.dataset.open)}};
+  b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();practice(b.dataset.open)}};
  });
  document.querySelectorAll("[data-heat-day]").forEach(b=>{
   const show=()=>{
-   const day=b.dataset.heatDay,rows=reviews.filter(r=>dateKey(r.reviewed_at)===day);
+   const day=b.dataset.heatDay,rows=(reviews||[]).filter(r=>dateKey(r.reviewed_at)===day);
    const secs=rows.reduce((n,r)=>n+Number(r.duration_seconds||0),0),detail=$("#heat-detail");
    if(detail)detail.textContent=day+" · "+rows.length+" reviews · "+Math.floor(secs/60)+"m "+(secs%60)+"s studied"+(rows.length&&!secs?" (Time tracking starts with new reviews.)":"");
   };
@@ -137,21 +156,6 @@ async function studentHome(){try{
   b.onkeydown=ev=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();show()}};
  });
 }catch(err){app.innerHTML="<h2>Learning space error</h2><p>"+esc(err.message)+"</p>"}}
-/* ---------- Answer checking helpers ---------- */
-function cleanExpected(s){return String(s||"").replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g," ").replace(/\b(sth|sb|smb|someone|something|somebody)\b/gi," ").replace(/\s+/g," ").trim()}
-function normalizeAnswer(s){return cleanExpected(s).toLowerCase().replace(/[^a-z0-9\s'-]/g," ").replace(/\s+/g," ").trim()}
-/* True when two strings differ by exactly one edit (used only to say "Almost!"; it is never marked correct). */
-function oneEditAway(a,b){
- if(a===b||Math.abs(a.length-b.length)>1)return false;
- let i=0,j=0,edits=0;
- while(i<a.length&&j<b.length){
-  if(a[i]===b[j]){i++;j++;continue}
-  if(++edits>1)return false;
-  if(a.length>b.length)i++;else if(a.length<b.length)j++;else{i++;j++}
- }
- return edits+(a.length-i)+(b.length-j)<=1;
-}
-
 /* ---------- Flashcard practice ---------- */
 async function practice(id) {
   try {
