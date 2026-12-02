@@ -5,7 +5,7 @@
  * Supply optimized Anki weights through window.VOCAB_FSRS_CONFIG.weights when available.
  */
 import { defineScheduler, dateChrono, Rating } from "https://esm.sh/ts-fsrs@6.0.1?bundle";
-import { validateFsrsConfig } from "./learning-core.mjs";
+import { validateFsrsConfig, cardBucket, isCardDue, isCorrectAnswer } from "./learning-core.mjs";
 import { FSRS6Model, FSRS6_DEFAULT_WEIGHTS } from "https://esm.sh/ts-fsrs@6.0.1/models/fsrs-6?bundle";
 import {
   schedulerDesiredRetentionMiddleware,
@@ -40,6 +40,7 @@ try {
     maximumInterval: Number(savedSettings?.maximum_interval ?? window.VOCAB_FSRS_CONFIG?.maximumInterval ?? 36500),
     enableFuzz: true
   }});
+  window.VocabLearningCore = { cardBucket, isCardDue, isCorrectAnswer };
   window.VocabFSRS = { scheduler, Rating, modelVersion: "FSRS-6", desiredRetention, learningSteps: validated.learningSteps, relearningSteps: validated.relearningSteps };
   await import("./platform.js");
 } catch (error) {
