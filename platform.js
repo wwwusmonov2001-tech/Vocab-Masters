@@ -408,7 +408,7 @@ async function practice(id) {
         cards.set(item.id, nextCard);
         testCards.push(item);
         reviewedCount++;
-        if (nextCard.scheduleStatus === "learning") queue.push(item);
+        if (nextCard.scheduleStatus === "learning" || nextCard.scheduleStatus === "relearning") queue.push(item);
         draw();
       } catch (saveError) {
         buttons.forEach(button => { button.disabled = false; });
