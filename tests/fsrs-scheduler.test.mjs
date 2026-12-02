@@ -17,7 +17,7 @@ const scheduler = defineScheduler({ model: FSRS6Model, chrono: dateChrono })
     numRelearningSteps: 1,
     desiredRetention: 0.9,
     learningSteps: ["1m", "10m"],
-    relearningSteps: ["1m"],
+    relearningSteps: ["10m"],
     graduatingInterval: 1,
     allowModelOverride: false,
     maximumInterval: 36500,
