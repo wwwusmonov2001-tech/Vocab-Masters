@@ -232,6 +232,7 @@ async function practice(id) {
     let cardStarted = Date.now();
     let reviewedCount = 0;
     let waitTimer = null;
+    const pendingReviewIds = new Map();
 
     function clearWait() {
       if (waitTimer !== null) { clearInterval(waitTimer); waitTimer = null; }
@@ -366,24 +367,22 @@ async function practice(id) {
         const now = new Date();
         const grade = gradeFor[rating];
         if (!grade) throw new Error("Unsupported review rating.");
-        const result = scheduler.review({ card: previousCard, grade, now });
-        const nextCard = result.card;
-        const dueAt = new Date(nextCard.dueAt);
         const duration = Math.max(1, Math.round((Date.now() - cardStarted) / 1000));
-        const previousInterval = Number(pmap.get(item.id)?.interval_days || 0);
-        const cardJson = JSON.parse(JSON.stringify(nextCard));
-        const revlogJson = JSON.parse(JSON.stringify(result.revlog));
-        const { error: saveError } = await db.rpc("record_student_fsrs_review", {
-          p_item_id: item.id,
-          p_rating: rating,
-          p_duration_seconds: duration,
-          p_previous_interval_days: previousInterval,
-          p_fsrs_card: cardJson,
-          p_fsrs_revlog: revlogJson,
-          p_desired_retention: runtime.desiredRetention,
-          p_client_review_id: crypto.randomUUID()
+        const clientReviewId = pendingReviewIds.get(item.id) || crypto.randomUUID();
+        pendingReviewIds.set(item.id, clientReviewId);
+        const { data: serverResult, error: saveError } = await db.functions.invoke("student-review", {
+          body: { item_id: item.id, rating, duration_seconds: duration, client_review_id: clientReviewId }
         });
         if (saveError) throw saveError;
+        if (!serverResult?.card) throw new Error("The review server did not return the updated card state.");
+        const nextCard = {
+          ...serverResult.card,
+          dueAt: new Date(serverResult.card.dueAt),
+          lastReviewAt: serverResult.card.lastReviewAt ? new Date(serverResult.card.lastReviewAt) : null
+        };
+        const dueAt = nextCard.dueAt;
+        const cardJson = JSON.parse(JSON.stringify(nextCard));
+        pendingReviewIds.delete(item.id);
         const nextInterval = Number(nextCard.scheduledDays ?? Math.max(0, (dueAt.getTime() - now.getTime()) / 86400000));
         pmap.set(item.id, {
           ...(pmap.get(item.id) || {}), item_id: item.id,
