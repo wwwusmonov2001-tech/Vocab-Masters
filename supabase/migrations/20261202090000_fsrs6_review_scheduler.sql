@@ -16,7 +16,8 @@ create or replace function public.record_student_fsrs_review(
   p_duration_seconds integer,
   p_previous_interval_days numeric,
   p_fsrs_card jsonb,
-  p_fsrs_revlog jsonb
+  p_fsrs_revlog jsonb,
+  p_desired_retention numeric
 )
 returns void
 language plpgsql
@@ -33,17 +34,17 @@ begin
   if v_student_id is null then
     raise exception 'Authentication required' using errcode = '42501';
   end if;
-
-  if p_rating not in ('again', 'hard', 'good') then
+  if p_rating is null or p_rating not in ('again', 'hard', 'good') then
     raise exception 'Unsupported FSRS rating' using errcode = '22023';
   end if;
-
   if p_fsrs_card is null or p_fsrs_card->>'dueAt' is null then
     raise exception 'A valid FSRS card snapshot is required' using errcode = '22023';
   end if;
-
   if coalesce(p_duration_seconds, 0) < 0 then
     raise exception 'Review duration cannot be negative' using errcode = '22023';
+  end if;
+  if p_desired_retention is null or p_desired_retention <= 0 or p_desired_retention >= 1 then
+    raise exception 'Desired retention must be between 0 and 1' using errcode = '22023';
   end if;
 
   v_due_at := (p_fsrs_card->>'dueAt')::timestamptz;
@@ -58,7 +59,7 @@ begin
   )
   values (
     v_student_id, p_item_id, v_due_at, v_interval_days, 2.5, v_repetitions,
-    v_last_review_at, now(), p_fsrs_card, 'FSRS-6', 0.9
+    v_last_review_at, now(), p_fsrs_card, 'FSRS-6', p_desired_retention
   )
   on conflict (student_id, item_id) do update set
     due_at = excluded.due_at,
@@ -84,9 +85,8 @@ end;
 $function$;
 
 revoke all on function public.record_student_fsrs_review(
-  uuid, text, integer, numeric, jsonb, jsonb
+  uuid, text, integer, numeric, jsonb, jsonb, numeric
 ) from public, anon;
-
 grant execute on function public.record_student_fsrs_review(
-  uuid, text, integer, numeric, jsonb, jsonb
+  uuid, text, integer, numeric, jsonb, jsonb, numeric
 ) to authenticated;
