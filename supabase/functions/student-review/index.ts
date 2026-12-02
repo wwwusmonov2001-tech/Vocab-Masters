@@ -69,7 +69,7 @@ Deno.serve(async(req:Request)=>{
   const weights=Array.isArray(settings.weights)&&settings.weights.length===21?settings.weights.map(Number):FSRS6_DEFAULT_WEIGHTS;
   const learningSteps=settings.learning_steps||["1m","10m"],relearningSteps=settings.relearning_steps||["1m"];
   const scheduler=definition.create({config:{weights,enableShortTerm:true,numRelearningSteps:relearningSteps.length,desiredRetention,learningSteps,relearningSteps,graduatingInterval:1,allowModelOverride:false,maximumInterval:Number(settings.maximum_interval||36500),enableFuzz:true}});
-  const {data:progress,error:progressError}=await admin.from("student_card_progress").select("due_at,interval_days,fsrs_card,fsrs_model_version").eq("student_id",caller.id).eq("item_id",itemId).maybeSingle();
+  const {data:progress,error:progressError}=await admin.from("student_card_progress").select("due_at,interval_days,fsrs_card,fsrs_model_version,updated_at").eq("student_id",caller.id).eq("item_id",itemId).maybeSingle();
   if(progressError)return json({error:"Could not load card progress."},500,origin);
   const history:Array<{rating:string|null;reviewed_at:string}>=[];
   for(let offset=0;;offset+=1000){
@@ -91,7 +91,7 @@ Deno.serve(async(req:Request)=>{
   if(card.dueAt instanceof Date&&card.dueAt.getTime()>now.getTime())return json({error:"This card is not due yet."},409,origin);
   const gradeFor:Record<string,number>={again:Rating.Again,hard:Rating.Hard,good:Rating.Good};
   const result=scheduler.review({card,grade:gradeFor[rating],now});
-  const {error:saveError}=await admin.rpc("record_student_fsrs_review_internal",{p_student_id:caller.id,p_item_id:itemId,p_rating:rating,p_duration_seconds:duration,p_fsrs_card:result.card,p_fsrs_revlog:result.revlog,p_desired_retention:desiredRetention,p_client_review_id:reviewId});
+  const {error:saveError}=await admin.rpc("record_student_fsrs_review_internal",{p_student_id:caller.id,p_item_id:itemId,p_rating:rating,p_duration_seconds:duration,p_fsrs_card:result.card,p_fsrs_revlog:result.revlog,p_desired_retention:desiredRetention,p_client_review_id:reviewId,p_expected_updated_at:progress?.updated_at??null});
   if(saveError)return json({error:saveError.message||"Could not save review."},400,origin);
   return json({success:true,card:result.card,revlog:result.revlog},200,origin);
  }catch(error){return json({error:error instanceof Error?error.message:"Unexpected server error."},500,origin);}
