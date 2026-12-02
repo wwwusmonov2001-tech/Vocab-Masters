@@ -163,12 +163,13 @@ async function practice(id) {
     if (!runtime?.scheduler || !runtime?.Rating) throw new Error("FSRS has not finished loading.");
     const scheduler = runtime.scheduler;
     const Rating = runtime.Rating;
-    const [{ data: items, error }, { data: progress, error: pe }] = await Promise.all([
-      db.from("vocabulary_items").select("id,word,definition,set_id").in("set_id", String(id).split(",").filter(Boolean)).order("position"),
-      db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions,fsrs_card,fsrs_model_version").eq("student_id", user.id)
-    ]);
-    if (error) throw error;
-    if (pe) throw pe;
+    const setIdsForSession = String(id).split(",").filter(Boolean);
+    const items = await fetchAllRows(db.from("vocabulary_items").select("id,word,definition,set_id").in("set_id", setIdsForSession).order("position"));
+    const progress = await fetchAllRows(db.from("student_card_progress").select("item_id,due_at,interval_days,ease_factor,repetitions,fsrs_card,fsrs_model_version").eq("student_id", user.id));
+    const { data: testSetRows, error: testSetError } = await db.from("vocabulary_sets").select("id,deck_id").in("id", setIdsForSession);
+    if (testSetError) throw testSetError;
+    const testDeckIds = [...new Set((testSetRows || []).map(x => x.deck_id).filter(Boolean))];
+    const testDeckId = testDeckIds.length === 1 ? testDeckIds[0] : null;
     if (!items?.length) { alert("This unit has no words yet."); return; }
 
     const pmap = new Map((progress || []).map(p => [p.item_id, p]));
@@ -255,22 +256,21 @@ async function practice(id) {
       async function saveResult() {
         if (saved || saving) return;
         saving = true;
-        const result = {
-          attempt_id: attemptId, student_id: user.id, set_id: String(id).split(",")[0],
-          correct_answers: score, total_questions: unique.length,
-          score_percent: Number((score / unique.length * 100).toFixed(2)),
-          duration_seconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000)), answers
-        };
-        const existing = await db.from("revision_test_results").select("id").eq("attempt_id", attemptId).maybeSingle();
-        if (existing.error) { saving = false; showSaveError(existing.error.message); return; }
-        if (!existing.data) {
-          const inserted = await db.from("revision_test_results").insert(result);
-          if (inserted.error) {
-            const duplicate = await db.from("revision_test_results").select("id").eq("attempt_id", attemptId).maybeSingle();
-            if (duplicate.error || !duplicate.data) { saving = false; showSaveError(inserted.error.message); return; }
-          }
+        const { data, error } = await db.rpc("save_revision_test_result", {
+          p_attempt_id: attemptId,
+          p_deck_id: testDeckId,
+          p_answers: answers,
+          p_duration_seconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+        });
+        if (error || !data) {
+          saving = false;
+          showSaveError(error?.message || "The server did not return a saved test result.");
+          return;
         }
-        saved = true; saving = false; showComplete();
+        score = Number(data.correct_answers || 0);
+        saved = true;
+        saving = false;
+        showComplete();
       }
       function showSaveError(message) {
         app.innerHTML = '<section class="panel center"><div class="eyebrow">TEST COMPLETED</div><h1>' + score + ' / ' + unique.length + '</h1><p>Your score could not be saved. Keep this page open and retry.</p><p id="save-error" class="error"></p><button class="primary" id="retry-save">Retry saving result</button></section>';
@@ -297,12 +297,10 @@ async function practice(id) {
           const oneEditAway = (a, b) => { if (a === b || Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, edits = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++edits > 1) return false; if (a.length > b.length) i++; else if (a.length < b.length) j++; else { i++; j++; } } return edits + (a.length - i) + (b.length - j) <= 1; };
           const ok = normalize(typed) === normalize(expected);
           if (ok) score++;
-          answers.push({ item_id: x.id, answer: typed, expected, correct: ok });
+          answers.push({ item_id: x.id, answer: typed, duration_seconds: Math.max(0, Math.round((Date.now() - askedAt) / 1000)) });
           input.disabled = true;
           $("#word-test-form button").disabled = true;
           $("#test-feedback").textContent = ok ? "Correct!" : (oneEditAway(normalize(typed), normalize(expected)) ? "Almost! " : "") + "Correct answer: " + expected;
-          db.from("review_events").insert({ student_id: user.id, item_id: x.id, is_correct: ok, mode: "typing", duration_seconds: Math.max(1, Math.round((Date.now() - askedAt) / 1000)) })
-            .then(({ error: eventError }) => { if (eventError) console.warn("Could not save typed test event:", eventError.message); });
           const next = document.createElement("button");
           next.className = "primary wide";
           next.textContent = q === unique.length - 1 ? "Save test result" : "Next question";
@@ -382,7 +380,8 @@ async function practice(id) {
           p_previous_interval_days: previousInterval,
           p_fsrs_card: cardJson,
           p_fsrs_revlog: revlogJson,
-          p_desired_retention: runtime.desiredRetention
+          p_desired_retention: runtime.desiredRetention,
+          p_client_review_id: crypto.randomUUID()
         });
         if (saveError) throw saveError;
         const nextInterval = Number(nextCard.scheduledDays ?? Math.max(0, (dueAt.getTime() - now.getTime()) / 86400000));
