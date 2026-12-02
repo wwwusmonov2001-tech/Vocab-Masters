@@ -2,7 +2,7 @@
 "use strict";
 const db=window.supabase.createClient(window.SUPABASE_URL,window.SUPABASE_PUBLISHABLE_KEY);
 const app=document.getElementById("app"),userbar=document.getElementById("userbar");
-let user=null,profile=null,sets=[],students=[],reviews=[],assignments=[],groups=[],members=[],decks=[],deckGroups=[],tests=[];
+let user=null,profile=null,sets=[],students=[],reviews=[],assignments=[],groups=[],members=[],decks=[],deckGroups=[],tests=[],fsrsSettings=null;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=s=>document.querySelector(s);
 function login(){
@@ -41,6 +41,9 @@ async function loadData(){
  ]);
  [sets,students,reviews,assignments,groups,members,window.cardProgress,decks,deckGroups,tests]=results;
  itemCounts=await countItems();
+ const {data:settings,error:settingsError}=await db.from("fsrs_settings").select("*").eq("id",true).single();
+ if(settingsError)throw settingsError;
+ fsrsSettings=settings;
 }
 function tableSets(list){
  if(!list.length)return '<p class="empty">No vocabulary sets yet. Create your first set above.</p>';
@@ -69,6 +72,29 @@ function groupsPage(){
  return '<section class="panel"><h2>Create a group</h2><form id="groupform" class="unit-line"><input id="groupname" required placeholder="e.g. IELTS Evening Group"><button class="primary">Create group</button></form><p class="muted">Create a class group, then select its students below.</p></section><section class="panel"><h2>Manage groups</h2>'+(cards||'<p class="empty">No groups yet. Create your first group.</p>')+'</section><section class="panel"><h2>Assign homework to a group</h2><p class="muted">Every published vocabulary set in the selected deck will be assigned to this group.</p><form id="groupassign" class="form-grid"><label class="field">Group<select id="assigngroup" required><option value="">Choose group</option>'+groups.map(g=>'<option value="'+g.id+'">'+esc(g.name)+'</option>').join("")+'</select></label><label class="field">Published vocabulary<select id="assignset" required><option value="">Choose set</option>'+sets.filter(s=>s.is_published).map(s=>'<option value="'+s.id+'">'+esc(s.title)+'</option>').join("")+'</select></label><label class="field">Due date (optional)<input id="duedate" type="datetime-local"></label><div class="field"><button class="primary">Assign homework</button><p id="groupmsg" class="muted"></p></div></form></section>';
 }
 async function manageStudent(studentId,action){try{const {data:{session}}=await db.auth.getSession();const response=await fetch(window.SUPABASE_URL+"/functions/v1/teacher-manage-student",{method:"POST",headers:{"Content-Type":"application/json","apikey":window.SUPABASE_PUBLISHABLE_KEY,"Authorization":"Bearer "+session.access_token},body:JSON.stringify({student_id:studentId,action})});const result=await response.json();if(!response.ok)throw new Error(result.error||"Student action failed.");if(action==="reset_password")alert("Temporary password — copy and share privately with the student:\n\n"+result.temporary_password);await loadData();render("students");if(action==="delete")$("#notice").textContent="Student account deleted."}catch(err){alert(err.message)}}
+function fsrsSettingsPage(){
+ const weights=Array.isArray(fsrsSettings?.weights)?JSON.stringify(fsrsSettings.weights):"";
+ return '<section class="panel"><h2>Shared FSRS scheduling</h2><p class="muted">These settings are shared by both student platforms. Changes apply after students reload their study page.</p><form id="fsrs-settings-form" class="form-grid"><label class="field">Desired retention (0.70–0.99)<input id="fsrs-retention" type="number" min="0.70" max="0.99" step="0.01" value="'+Number(fsrsSettings?.desired_retention||0.9)+'" required></label><label class="field">Maximum interval (days)<input id="fsrs-max-interval" type="number" min="1" max="36500" value="'+Number(fsrsSettings?.maximum_interval||36500)+'" required></label><label class="field">Learning steps<input id="fsrs-learning" value="'+esc((fsrsSettings?.learning_steps||["1m","10m"]).join(", "))+'" placeholder="1m, 10m" required></label><label class="field">Relearning steps<input id="fsrs-relearning" value="'+esc((fsrsSettings?.relearning_steps||["1m"]).join(", "))+'" placeholder="1m" required></label><label class="field span2">Optimized FSRS-6 parameters (21 numbers, JSON array)<textarea id="fsrs-weights" rows="5" placeholder="Leave blank to use FSRS-6 default weights">'+esc(weights)+'</textarea><small>In Anki PC: Deck Options → FSRS → copy the 21 parameters. Paste the JSON array here. Do not paste a collection file or API key.</small></label><div class="field span2"><button class="primary">Save shared FSRS settings</button><p id="fsrs-settings-message" class="muted"></p></div></form></section>';
+}
+async function saveFsrsSettings(e){
+ e.preventDefault();
+ const msg=$("#fsrs-settings-message");
+ try{
+  const retention=Number($("#fsrs-retention").value),maximum=Number($("#fsrs-max-interval").value);
+  const parseSteps=id=>$("#"+id).value.split(",").map(x=>x.trim()).filter(Boolean);
+  const learning=parseSteps("fsrs-learning"),relearning=parseSteps("fsrs-relearning"),raw=$("#fsrs-weights").value.trim();
+  const weights=raw?JSON.parse(raw):null;
+  if(!Number.isFinite(retention)||retention<0.7||retention>0.99)throw new Error("Desired retention must be between 0.70 and 0.99.");
+  if(!Number.isInteger(maximum)||maximum<1||maximum>36500)throw new Error("Maximum interval must be between 1 and 36500 days.");
+  if(!learning.length||!relearning.length||[...learning,...relearning].some(x=>!/^\\d+(s|m|h|d)$/.test(x)))throw new Error("Use learning steps such as 1m, 10m and relearning steps such as 1m.");
+  if(weights!==null&&(!Array.isArray(weights)||weights.length!==21||weights.some(x=>typeof x!=="number"||!Number.isFinite(x)||x<=0)))throw new Error("FSRS-6 parameters must be exactly 21 positive numbers in a JSON array.");
+  msg.textContent="Saving…";
+  const {error}=await db.from("fsrs_settings").update({desired_retention:retention,maximum_interval:maximum,learning_steps:learning,relearning_steps:relearning,weights,updated_by:user.id,updated_at:new Date().toISOString()}).eq("id",true);
+  if(error)throw error;
+  await loadData();render("settings");
+  $("#fsrs-settings-message").textContent="Saved. Reload both student platforms to apply the new schedule.";
+ }catch(err){msg.textContent=err.message}
+}
 function render(page){
  const total=reviews.length,accuracy=total?Math.round(reviews.filter(x=>x.rating?x.rating!=="again":x.is_correct).length/total*100):0,testAverage=tests.length?Math.round(tests.reduce((n,x)=>n+Number(x.score_percent),0)/tests.length):null;
  let body="";
@@ -76,9 +102,11 @@ function render(page){
  if(page==="vocabulary")body='<section class="panel"><h2>Create vocabulary set</h2><p class="muted">Paste one English word and Uzbek definition per line.</p><form id="setform" class="form-grid"><label class="field">Unit title<input id="title" required placeholder="e.g. Unit 42 — Education"></label><label class="field">Level<select id="level"><option>General</option><option>A1</option><option>A2</option><option>B1</option><option>B2</option><option>C1</option><option>C2</option><option>IELTS</option></select></label><label class="field span2">Description<input id="description" placeholder="Optional notes"></label><label class="field span2">Vocabulary<textarea id="words" rows="9" required placeholder="abandon - tark etmoq\\nsubstantial - katta; sezilarli\\ncome across - tasodifan uchratmoq"></textarea></label><label class="field"><span><input id="publish" type="checkbox" checked> Publish immediately</span></label><div class="field"><button class="primary">Save vocabulary set</button><p class="error" id="seterror"></p></div></form></section><section class="panel"><h2>Manage vocabulary sets</h2>'+tableSets(sets)+'</section>';
  if(page==="students")body='<section class="panel"><div class="panel-head"><h2>Students</h2><span class="pill">'+students.length+' students</span></div>'+studentTable()+'</section>';
  if(page==="groups")body=groupsPage();
- app.innerHTML='<div class="wrap"><div class="hero"><div><div class="eyebrow">TEACHER WORKSPACE</div><h1>Welcome, '+esc(profile.name||"Teacher")+'</h1><p class="muted">Create vocabulary, organise classes and assign homework.</p></div></div><nav class="nav"><button data-page="overview" class="'+(page==="overview"?"active":"")+'">Overview</button><button data-page="vocabulary" class="'+(page==="vocabulary"?"active":"")+'">Vocabulary</button><button data-page="students" class="'+(page==="students"?"active":"")+'">Students</button><button data-page="groups" class="'+(page==="groups"?"active":"")+'">Groups & homework</button><a class="navlink" href="../worksheets/">Worksheet Studio ↗</a></nav><div id="notice"></div>'+body+'</div>';
+  if(page==="settings")body=fsrsSettingsPage();
+ app.innerHTML='<div class="wrap"><div class="hero"><div><div class="eyebrow">TEACHER WORKSPACE</div><h1>Welcome, '+esc(profile.name||"Teacher")+'</h1><p class="muted">Create vocabulary, organise classes and assign homework.</p></div></div><nav class="nav"><button data-page="overview" class="'+(page==="overview"?"active":"")+'">Overview</button><button data-page="vocabulary" class="'+(page==="vocabulary"?"active":"")+'">Vocabulary</button><button data-page="students" class="'+(page==="students"?"active":"")+'">Students</button><button data-page="groups" class="'+(page==="groups"?"active":"")+'">Groups & homework</button><button data-page="settings">FSRS settings</button></nav><div id="notice"></div>'+body+'</div>';
  document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>render(b.dataset.page));
  if(page==="vocabulary"){$("#setform").onsubmit=createSet;attachDeckControls();}
+  if(page==="settings")$("#fsrs-settings-form").onsubmit=saveFsrsSettings;
  if(page==="groups"){
   attachGroupDeckSelector();
   $("#groupform").onsubmit=createGroup;
