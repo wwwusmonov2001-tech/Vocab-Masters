@@ -192,7 +192,7 @@ async function practice(id) {
       if (previous?.fsrs_card && previous.fsrs_model_version === "FSRS-6") return reviveCard(previous.fsrs_card);
       const history = historyByItem.get(item.id) || [];
       let card = scheduler.newCard({
-        cardId: item.id,
+        cardId: user.id + ":" + item.id,
         now: history.length ? new Date(history[0].reviewed_at) : new Date()
       });
       for (const event of history) {
